@@ -226,7 +226,7 @@ void io_repaint(void)
 		gx_msg(r, 0, buf);
 	}
 
-	page = overlay();
+	page = overlay() || io_mapmode;	/* the M map is a page too */
 	io_pagemode = page;
 	gx_page(page);
 	if (page) {
@@ -676,65 +676,28 @@ void bell()
 	put_qio();
 }
 
-/* the whole level at one third scale, from Umoria's io.c */
-#define RATIO 3
+/* the whole level, one picture per square (Umoria's io.c drew it as
+ * text at one third scale). gfx_sdl.c draws it; gui.c walks to a
+ * square that is clicked. */
 void screen_map()
 {
 	register int i, j;
-	char map[MAX_WIDTH / RATIO + 3];
-	int tmp, row, orow, col;
-	static int pri[128];
-	static int primed;
+	char title[80];
 
-	if (!primed) {
-		pri['<'] = 5;
-		pri['>'] = 5;
-		pri['@'] = 10;
-		pri['#'] = -5;
-		pri['.'] = -10;
-		pri['\''] = -3;
-		pri[' '] = -15;
-		primed = 1;
-	}
 	save_screen();
 	clear_screen();
-	map[0] = '+';
-	for (i = 1; i <= MAX_WIDTH / RATIO; i++)
-		map[i] = '-';
-	map[i++] = '+';
-	map[i] = 0;
-	put_buffer(map, 0, 0);
-	orow = -1;
-	for (i = 0; i < MAX_HEIGHT; i++) {
-		row = i / RATIO;
-		if (row != orow) {
-			if (orow >= 0)
-				put_buffer(map, orow + 1, 0);
-			map[0] = '|';
-			for (j = 1; j <= MAX_WIDTH / RATIO; j++)
-				map[j] = ' ';
-			map[j++] = '|';
-			map[j] = 0;
-			orow = row;
-		}
-		for (j = 0; j < MAX_WIDTH; j++) {
-			col = j / RATIO + 1;
-			tmp = loc_symbol(i, j) & 0x7F;
-			if (pri[map[col] & 0x7F] < pri[tmp])
-				map[col] = tmp;
-		}
-	}
-	if (orow >= 0)
-		put_buffer(map, orow + 1, 0);
-	map[0] = '+';
-	for (i = 1; i <= MAX_WIDTH / RATIO; i++)
-		map[i] = '-';
-	map[i++] = '+';
-	map[i] = 0;
-	put_buffer(map, orow + 2, 0);
-	put_buffer("Hit any key to continue", 23, 23);
+	if (dun_level == 0)
+		strcpy(title, "Map of the town");
+	else
+		sprintf(title, "Map of the dungeon, %d feet down (level %d)",
+		    dun_level * 50, dun_level);
+	gx_levelmap(cur_width, cur_height, title);
+	for (i = 0; i < cur_height; i++)
+		for (j = 0; j < cur_width; j++)
+			gx_lmcell(i, j, tilefor(loc_symbol(i, j), i, j));
 	io_mapmode = 1;		/* gui.c: a click on the map walks there */
 	inkey();
 	io_mapmode = 0;
+	gx_levelmap(0, 0, NULL);
 	restore_screen();
 }

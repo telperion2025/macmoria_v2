@@ -7,7 +7,10 @@ keys \e
 shot shot-10-classic.pgm
 resize 1856 976
 shot shot-11-wide.pgm
-clickrel 18 0
+# (a click on the nearest down staircase: a square some fixed distance
+# from the player can be a shop wall, where the saved character stands
+# varies from run to run, so that click sometimes didn't walk)
+clickobj down
 resize 1024 880
 shot shot-12-back.pgm
 # a 4K window: tiles at 2x show 52 x 22; zooming out (Ctrl+minus)
@@ -19,12 +22,13 @@ shot shot-12b-zoomout.pgm
 key 0 ctrl
 shot shot-12c-zoomreset.pgm
 # larger tiles: Ctrl+plus makes them 48 and then 64 pixels, with the
-# text as it was; a click on the map still walks
+# text as it was; a click on the map still walks (to the nearest shop
+# door, which is never the square the player is on)
 key = ctrl
 shot shot-12d-tile48.pgm
 key = ctrl
 shot shot-12e-tile64.pgm
-clickrel 3 0
+clickobj store
 # the phosphor: F9 goes white, green, amber; kept with the tile size
 key F9
 key 0 ctrl

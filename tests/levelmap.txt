@@ -1,9 +1,10 @@
-# The M map: open it, hover and click the down staircase on it, which
-# closes the map and walks there. Loads the character smoke.txt saved.
+# The M map: open it, hover and click the nearest shop door on it (not
+# one next to the player), which closes the map and walks there. Loads
+# the character that resize.txt left, which may be on the down stairs.
 keys \r
 keys \e
 keys M
 move 108 120
 shot shot-13-levelmap.pgm
-clickobj down
+clickobj store
 shot shot-14-mapwalk.pgm

@@ -474,30 +474,19 @@ static void map_click(int y, int x)
 /* ---------------------------------------------------------------- */
 /* the M map of the whole level                                      */
 /*
- * screen_map() (io_desk.c) draws the level at one third scale as a
- * text page: a border, then one character for each 3 x 3 squares,
- * starting at row 1, column 1. A click on a character picks a square
- * in that block to walk to; the map closes with a key, as usual, and
- * the walk starts when the game is back at its command prompt.
+ * screen_map() (io_desk.c) has gfx_sdl.c draw the whole level, one
+ * square per cell. A click picks a square to walk to; the map closes
+ * with a key, as usual, and the walk starts when the game is back at
+ * its command prompt.
  */
-#define MAP_RATIO 3
-
 static int pend_on, pend_y, pend_x;	/* a walk to start after the map */
 
-/* the page cell under canvas pixel px, py */
+/* the level square under canvas pixel px, py */
 static int lvmap_cell(int px, int py, int *r, int *c)
 {
-	if (!io_mapmode || px < GX_PG_X || py < GX_PG_Y - 2)
-		return 0;
-	*r = (py - GX_PG_Y + 2) / GX_PG_PITCH;
-	*c = (px - GX_PG_X) / 8;
-	return *r >= 1 && *r <= MAX_HEIGHT / MAP_RATIO &&
-	    *c >= 1 && *c <= MAX_WIDTH / MAP_RATIO;
+	return io_mapmode && gx_lm_cell(px, py, r, c);
 }
 
-/* the square to walk to for map cell r, c: stairs or a shop door if
- * the block has one, else the known floor nearest its middle. Returns
- * 1 with y, x set, or 0 (and why in *why) */
 /* find_reach() sets reach[][]: the squares a walk from the player could
  * end on, reached over known ground, the same way path_step() searches
  * (stairs, doors, traps and monsters only as the last square) */
@@ -527,34 +516,42 @@ static void find_reach(void)
 	}
 }
 
+/* the square to walk to for a click on square r, c of the map: that
+ * square if a walk can end there; else, since the squares can be only
+ * a few pixels across, stairs or a shop door next to it, or the nearest
+ * known floor. Returns 1 with y, x set, or 0 (and why in *why) */
 static int lvmap_target(int r, int c, int *ty, int *tx, const char **why)
 {
-	int y0 = (r - 1) * MAP_RATIO, x0 = (c - 1) * MAP_RATIO;
+	int px, py, s = gx_lm_rect(r, c, &px, &py);
+	int k = s >= 8 ? 1 : 2;		/* how far round to look */
 	int y, x, t, d, best = -1, bd = 1 << 30;
 
-	*why = "You don't know of a way into that part of the level.";
+	*why = "You don't know of a way there.";
+	if (r == char_row && c == char_col) {
+		*why = "You are here.";
+		return 0;
+	}
 	find_reach();
-	for (y = y0; y < y0 + MAP_RATIO && y < cur_height; y++)
-		for (x = x0; x < x0 + MAP_RATIO && x < cur_width; x++) {
-			if (y == char_row && x == char_col) {
-				*why = "You are here.";
+	for (y = r - k; y <= r + k; y++)
+		for (x = c - k; x <= c + k; x++) {
+			if (y < 0 || x < 0 || y >= cur_height ||
+			    x >= cur_width || (y == char_row && x == char_col))
 				continue;
-			}
 			if (!passable(y, x))
 				continue;
 			if (!reach[y][x]) {
 				*why = "There is no known way there.";
 				continue;
 			}
+			d = (y - r) * (y - r) + (x - c) * (x - c);
 			t = item_at(y, x);
-			if (t == TV_UP_STAIR || t == TV_DOWN_STAIR ||
+			if (d == 0)
+				d = -2;		/* the square itself */
+			else if (t == TV_UP_STAIR || t == TV_DOWN_STAIR ||
 			    t == TV_STORE_DOOR)
 				d = -1;		/* what the player wants */
 			else if (avoid(y, x))
 				continue;
-			else
-				d = (y - y0 - 1) * (y - y0 - 1) +
-				    (x - x0 - 1) * (x - x0 - 1);
 			if (d < bd) {
 				bd = d;
 				best = y * MAX_WIDTH + x;
@@ -1003,9 +1000,14 @@ void gui_overlay(void)
 	}
 
 	/* the level map: the place under the mouse */
-	if (cx == CX_PAGE && lvmap_cell(mouse_x, mouse_y, &r, &i))
-		gx_xor(GX_PG_X + 8 * i - 2, GX_PG_Y + r * GX_PG_PITCH - 3,
-		    12, 22);
+	if (cx == CX_PAGE && lvmap_cell(mouse_x, mouse_y, &r, &i)) {
+		int s = gx_lm_rect(r, i, &x, &y), w = s + 6;
+
+		gx_xor(x - 3, y - 3, w, 1);
+		gx_xor(x - 3, y + s + 2, w, 1);
+		gx_xor(x - 3, y - 2, 1, w - 2);
+		gx_xor(x + s + 2, y - 2, 1, w - 2);
+	}
 
 	/* a text page: the choice under the mouse, or picked with the keys */
 	if (cx == CX_PAGE || cx == CX_OTHER) {
@@ -1334,7 +1336,9 @@ static int event(SDL_Event *e)
  *   shot FILE     save the canvas as a PGM picture
  *   clickobj down|up|store|self|item [right]   click the nearest such
  *                 thing (item: one lying on the floor) on the map view
- *                 or, when it is shown, on the M map
+ *                 or, when it is shown, on the M map; stairs and shop
+ *                 doors right next to the player are skipped, since a
+ *                 click steps onto those without a walk
  *   resize W H    the window changes size (the map view follows it)
  *   wheel N       the mouse wheel turns N notches (up is positive)
  *   menu N        click line N (from 0) of the open pop-up menu
@@ -1471,15 +1475,16 @@ static void script_step(void)
 			for (x = 0; x < cur_width; x++) {
 				int dd = (y - char_row) * (y - char_row) +
 				    (x - char_col) * (x - char_col);
-				if (((want == -1 && dd == 0) || (want > 0 &&
+				if (((want == -1 && dd == 0) || (want > 0 && dd > 2 &&
 				    item_at(y, x) == want) || (want == -2 && dd > 0 &&
 				    pickable(item_at(y, x)))) && dd < bd) {
 					bd = dd; by = y; bx = x;
 				}
 			}
 		if (by >= 0 && io_mapmode) {	/* its place on the M map */
-			x = GX_PG_X + 8 * (bx / MAP_RATIO + 1) + 4;
-			y = GX_PG_Y + GX_PG_PITCH * (by / MAP_RATIO + 1) + 8;
+			int sq = gx_lm_rect(by, bx, &x, &y);
+			x += sq / 2;
+			y += sq / 2;
 			snprintf(line, sizeof line, "click %d %d", x, y);
 			fprintf(stderr, "clickobj %s on the map -> %s\n", b, line);
 			mouse_x = x; mouse_y = y;
