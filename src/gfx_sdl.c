@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <SDL.h>
 #include "c9gfx.h"
+#include "tiles.h"
 
 extern const int mm_ntiles;
 extern const unsigned char mm_tiles[];
@@ -403,11 +404,11 @@ static void textrow(int x, int y, const char *t, int n)
 		glyph(x + 8 * i, y, (unsigned char)t[i]);
 }
 
-static void tile(int tx, int ty, int t)
+/* tile art t at canvas pixel x0, y0, each art pixel k x k */
+static void art(int x0, int y0, int t, int k)
 {
 	const unsigned char *a;
-	int row, bit, v, i, j, k = GX_TILE / 16;	/* 2x on the C900 */
-	int x0 = tx * GX_TILE, y0 = ty * GX_TILE;
+	int row, bit, v, i, j;
 
 	if ((t & 0x7F) >= mm_ntiles)
 		t = 0;
@@ -420,9 +421,327 @@ static void tile(int tx, int ty, int t)
 
 			for (j = 0; j < k; j++)
 				for (i = 0; i < k; i++)
-					fb[y + j][x + i] = p;
+					if (y + j < GX_H && x + i < GX_W)
+						fb[y + j][x + i] = p;
 		}
 	}
+}
+
+static void tile(int tx, int ty, int t)
+{
+	art(tx * GX_TILE, ty * GX_TILE, t, GX_TILE / 16);	/* 2x on the C900 */
+}
+
+/* ---------------------------------------------------------------- */
+/* the M map: the whole level, one square per cell                   */
+
+static unsigned char lmt[GX_LM_H][GX_LM_W];
+static int lm_w, lm_h;			/* the level's size; 0: no map */
+static char lm_title[96];
+static int lm_s, lm_x0, lm_y0;		/* square size, top left */
+#define LM_TOP		40		/* the title above the map */
+#define LM_BOTTOM	40		/* the key to the symbols under it */
+
+void gx_levelmap(int w, int h, const char *title)
+{
+	lm_w = clamp(w, 0, GX_LM_W);
+	lm_h = clamp(h, 0, GX_LM_H);
+	if (lm_w == 0 || lm_h == 0) {
+		lm_w = lm_h = 0;
+		return;
+	}
+	memset(lmt, T_UNKNOWN, sizeof lmt);
+	snprintf(lm_title, sizeof lm_title, "%s", title ? title : "");
+}
+
+void gx_lmcell(int y, int x, int t)
+{
+	if (y >= 0 && x >= 0 && y < GX_LM_H && x < GX_LM_W)
+		lmt[y][x] = (unsigned char)t;
+}
+
+/* the part of the level to show: what is known of it, and a little
+ * round it, so one explored room isn't a speck on a big black map */
+static int lm_cx, lm_cy, lm_cw, lm_ch;
+#define LM_MARGIN	3
+#define LM_MINW		24	/* no closer in than this many squares */
+#define LM_MINH		12
+
+static void lm_crop(void)
+{
+	int y, x, y0 = lm_h, y1 = -1, x0 = lm_w, x1 = -1, d;
+
+	for (y = 0; y < lm_h; y++)
+		for (x = 0; x < lm_w; x++)
+			if (lmt[y][x] != T_UNKNOWN) {
+				if (y < y0) y0 = y;
+				if (y > y1) y1 = y;
+				if (x < x0) x0 = x;
+				if (x > x1) x1 = x;
+			}
+	if (y1 < 0) {
+		y0 = x0 = 0;
+		y1 = lm_h - 1;
+		x1 = lm_w - 1;
+	}
+	y0 -= LM_MARGIN; y1 += LM_MARGIN;
+	x0 -= LM_MARGIN; x1 += LM_MARGIN;
+	if ((d = LM_MINW - (x1 - x0 + 1)) > 0) {
+		x0 -= d / 2;
+		x1 += d - d / 2;
+	}
+	if ((d = LM_MINH - (y1 - y0 + 1)) > 0) {
+		y0 -= d / 2;
+		y1 += d - d / 2;
+	}
+	/* slide back inside the level */
+	if (x0 < 0) { x1 -= x0; x0 = 0; }
+	if (y0 < 0) { y1 -= y0; y0 = 0; }
+	if (x1 >= lm_w) { x0 -= x1 - lm_w + 1; x1 = lm_w - 1; }
+	if (y1 >= lm_h) { y0 -= y1 - lm_h + 1; y1 = lm_h - 1; }
+	lm_cx = x0 < 0 ? 0 : x0;
+	lm_cy = y0 < 0 ? 0 : y0;
+	lm_cw = x1 - lm_cx + 1;
+	lm_ch = y1 - lm_cy + 1;
+}
+
+/* the size and place of the squares for the canvas as it is now: as
+ * big as fit, and whole multiples of the art from 16 pixels up */
+static void lm_layout(void)
+{
+	int s;
+
+	lm_crop();
+	s = (GX_W - 16) / lm_cw;
+	if ((GX_C900_H - LM_TOP - LM_BOTTOM) / lm_ch < s)
+		s = (GX_C900_H - LM_TOP - LM_BOTTOM) / lm_ch;
+	if (s >= 16)
+		s = s / 16 * 16;
+	if (s > 64)
+		s = 64;
+	if (s < 2)
+		s = 2;
+	lm_s = s;
+	lm_x0 = (GX_W - s * lm_cw) / 2 - lm_cx * s;
+	lm_y0 = LM_TOP + (GX_C900_H - LM_TOP - LM_BOTTOM - s * lm_ch) / 2 -
+	    lm_cy * s;
+}
+
+int gx_lm_cell(int px, int py, int *y, int *x)
+{
+	if (lm_w == 0)
+		return 0;
+	lm_layout();
+	if (px < lm_x0 + lm_cx * lm_s || py < lm_y0 + lm_cy * lm_s)
+		return 0;
+	*x = (px - lm_x0) / lm_s;
+	*y = (py - lm_y0) / lm_s;
+	return *x < lm_cx + lm_cw && *y < lm_cy + lm_ch;
+}
+
+int gx_lm_rect(int y, int x, int *px, int *py)
+{
+	if (lm_w == 0)
+		return 0;
+	lm_layout();
+	*px = lm_x0 + x * lm_s;
+	*py = lm_y0 + y * lm_s;
+	return lm_s;
+}
+
+/* the shop numbers, 3 x 5 */
+static const unsigned char digits[8][5] = {
+	{ 2, 6, 2, 2, 7 }, { 6, 1, 2, 4, 7 }, { 6, 1, 2, 1, 6 },
+	{ 5, 5, 7, 1, 1 }, { 7, 4, 6, 1, 6 }, { 3, 4, 6, 5, 2 },
+	{ 7, 1, 2, 2, 2 }, { 2, 5, 2, 5, 2 },
+};
+
+/* a filled triangle in the s x s square at x, y: point up or down */
+static void triangle(int x, int y, int s, int up)
+{
+	int m = s > 6 ? s / 6 : 0, h = s - 2 * m, r = (s - 1) / 2 - m, j, w;
+
+	for (j = 0; j < h; j++) {
+		w = h > 1 ? (up ? j : h - 1 - j) * r / (h - 1) : 0;
+		gx_fill(x + (s - 1) / 2 - w, y + m + j, 2 * w + 1, 1, 1);
+	}
+}
+
+/* a diamond, outline or filled, of radius r about cx, cy */
+static void diamond(int cx, int cy, int r, int filled)
+{
+	int j, w;
+
+	for (j = -r; j <= r; j++) {
+		w = r - (j < 0 ? -j : j);
+		if (filled)
+			gx_fill(cx - w, cy + j, 2 * w + 1, 1, 1);
+		else {
+			gx_fill(cx - w, cy + j, 1, 1, 1);
+			gx_fill(cx + w, cy + j, 1, 1, 1);
+		}
+	}
+}
+
+/* a filled disc of radius r about cx, cy */
+static void disc(int cx, int cy, int r)
+{
+	int j, w;
+
+	for (j = -r; j <= r; j++) {
+		for (w = r; w > 0 && w * w + j * j > r * r + r; w--)
+			;
+		gx_fill(cx - w, cy + j, 2 * w + 1, 1, 1);
+	}
+}
+
+/* tile t as a symbol in the s x s square at x, y */
+static void symbol(int x, int y, int s, int t)
+{
+	int c = s / 2, r = (s - 1) / 2, d, i, b = s >= 10 ? 2 : 1;
+
+	if (r < 1)
+		r = 1;
+	switch (t) {
+	case T_UNKNOWN:
+		break;
+	case T_GRANITE: case T_PERMANENT: case T_MAGMA: case T_QUARTZ:
+		gx_fill(x, y, s, s, 1);
+		break;
+	case T_VEIN_TREASURE:	/* a wall with something in it */
+		gx_fill(x, y, s, s, 1);
+		if (s >= 5)
+			gx_fill(x + c - s / 6 - 0, y + c - s / 6, s / 3 | 1,
+			    s / 3 | 1, 0);
+		break;
+	case T_FLOOR:		/* lit: a dot */
+		d = s >= 16 ? s / 8 : s >= 8 ? 2 : 1;
+		gx_fill(x + (s - d) / 2, y + (s - d) / 2, d, d, 1);
+		break;
+	case T_FLOOR_DARK:	/* remembered, not lit: a fainter dot */
+		if (s >= 4)
+			gx_fill(x + s / 2, y + s / 2, 1, 1, 1);
+		break;
+	case T_RUBBLE:
+		gx_fill(x + s / 4, y + s / 4, 1, 1, 1);
+		gx_fill(x + 3 * s / 4, y + s / 3, 1, 1, 1);
+		gx_fill(x + s / 3, y + 3 * s / 4, 1, 1, 1);
+		break;
+	case T_DOOR_CLOSED:	/* a box */
+		gx_fill(x, y, s, s, 1);
+		if (s >= 5)
+			gx_fill(x + b, y + b, s - 2 * b, s - 2 * b, 0);
+		if (s >= 7)
+			gx_fill(x + s - 2 * b - 1, y + c, 1, 1, 1);
+		break;
+	case T_DOOR_OPEN: case T_DOOR_BROKEN:	/* the frame, no door */
+		gx_fill(x, y, b, s, 1);
+		gx_fill(x + s - b, y, b, s, 1);
+		break;
+	case T_STAIRS_UP:
+		triangle(x, y, s, 1);
+		break;
+	case T_STAIRS_DOWN:
+		triangle(x, y, s, 0);
+		break;
+	case T_TRAP: case T_RUNE:	/* a cross */
+		for (i = s / 5; i < s - s / 5; i++) {
+			gx_fill(x + i, y + i, 1, 1, 1);
+			gx_fill(x + s - 1 - i, y + i, 1, 1, 1);
+		}
+		break;
+	case T_PLAYER:		/* a solid square in a ring */
+		gx_fill(x, y, s, s, 1);
+		gx_fill(x - 3, y - 3, s + 6, 1, 1);
+		gx_fill(x - 3, y + s + 2, s + 6, 1, 1);
+		gx_fill(x - 3, y - 3, 1, s + 6, 1);
+		gx_fill(x + s + 2, y - 3, 1, s + 6, 1);
+		break;
+	default:
+		if (t >= T_STORE_GENERAL && t <= T_STORE_HOME) {
+			/* a solid block with the shop's number cut out */
+			const unsigned char *g = digits[t - T_STORE_GENERAL];
+			int k = s >= 14 ? 2 : 1, gx, gy;
+
+			gx_fill(x, y, s, s, 1);
+			if (s < 7)
+				break;
+			for (gy = 0; gy < 5; gy++)
+				for (gx = 0; gx < 3; gx++)
+					if ((g[gy] >> (2 - gx)) & 1)
+						gx_fill(x + (s - 3 * k) / 2 + gx * k,
+						    y + (s - 5 * k) / 2 + gy * k,
+						    k, k, 0);
+		} else if (t >= T_m_a && t < T_FLOOR)
+			disc(x + c, y + c, s >= 6 ? (s - 2) / 2 : r);	/* a monster */
+		else if (s >= 5)
+			diamond(x + c, y + c, (s - 2) / 2, 0);	/* an item */
+		else
+			gx_fill(x + c, y + c, 1, 1, 1);
+		break;
+	}
+}
+
+/* the key under the map, for the symbols */
+static void lm_key(int y)
+{
+	static const struct { int t; const char *what; } k[] = {
+		{ T_PLAYER, "you" }, { T_STAIRS_UP, "up" },
+		{ T_STAIRS_DOWN, "down" }, { T_DOOR_CLOSED, "door" },
+		{ T_DOOR_OPEN, "open door" }, { T_m_o, "monster" },
+		{ T_POTION, "item" }, { T_TRAP, "trap" },
+		{ T_GRANITE, "wall" }, { T_FLOOR, "floor" },
+	};
+	int n = (int)(sizeof k / sizeof k[0]), i, w = 0, x, s = 12;
+
+	for (i = 0; i < n; i++)
+		w += s + 8 + 8 * (int)strlen(k[i].what) + 24;
+	x = (GX_W - w) / 2;
+	for (i = 0; i < n; i++) {
+		symbol(x, y + 2, s, k[i].t);
+		x += s + 8;
+		textrow(x, y, k[i].what, (int)strlen(k[i].what));
+		x += 8 * (int)strlen(k[i].what) + 24;
+	}
+}
+
+static void levelmap(void)
+{
+	int y, x, n = (int)strlen(lm_title), s, t;
+
+	lm_layout();
+	s = lm_s;
+	textrow((GX_W - 8 * n) / 2, (LM_TOP - 16) / 2, lm_title, n);
+	gx_frame(lm_x0 + lm_cx * s - 5, lm_y0 + lm_cy * s - 5,
+	    s * lm_cw + 10, s * lm_ch + 10);
+	for (y = lm_cy; y < lm_cy + lm_ch; y++)
+		for (x = lm_cx; x < lm_cx + lm_cw; x++) {
+			t = lmt[y][x];
+			if (t == T_PLAYER)
+				continue;	/* last, over its neighbours */
+			/* plain floor as a dot even beside the art,
+			 * so the walls and what lies about stand out */
+			if (s >= 16 && t != T_FLOOR && t != T_FLOOR_DARK)
+				art(lm_x0 + x * s, lm_y0 + y * s, t, s / 16);
+			else
+				symbol(lm_x0 + x * s, lm_y0 + y * s, s, t);
+		}
+	for (y = lm_cy; y < lm_cy + lm_ch; y++)
+		for (x = lm_cx; x < lm_cx + lm_cw; x++)
+			if (lmt[y][x] == T_PLAYER) {
+				int px = lm_x0 + x * s, py = lm_y0 + y * s;
+
+				if (s >= 16) {
+					art(px, py, T_PLAYER, s / 16);
+					gx_frame(px - 3, py - 3, s + 6, s + 6);
+					gx_frame(px - 4, py - 4, s + 8, s + 8);
+				} else {
+					gx_fill(px - 4, py - 4, s + 8, s + 8, 0);
+					symbol(px, py, s, T_PLAYER);
+				}
+			}
+	if (s < 16)
+		lm_key(GX_C900_H - LM_BOTTOM + (LM_BOTTOM - 16) / 2);
 }
 
 /* the C900 screen, as c9gfx.c's band() draws it */
@@ -432,6 +751,10 @@ static void c900(void)
 
 	for (r = 0; r < GX_H; r++)
 		memset(fb[r], 0, GX_W);
+	if (lm_w) {
+		levelmap();
+		return;
+	}
 	if (pgmode) {
 		for (r = 0; r < GX_PGROWS; r++)
 			textrow(GX_PG_X, GX_PG_Y + r * GX_PG_PITCH,

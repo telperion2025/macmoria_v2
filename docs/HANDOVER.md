@@ -173,11 +173,21 @@ Roughly in order of value:
    window takes as much of the desktop as fits. `MACMORIA_MAP=COLSxROWS`
    fixes the size; `tests/resize.txt` and `tests/bigmap.txt` cover it.
    Targets beyond Umoria's panel are reached through the `M` map,
-   which is now clickable: a click picks a square in that 3×3 block
-   (stairs or a shop door first, else known floor nearest the middle),
-   closes the map with Escape and starts the walk at the next command
-   prompt (`lvmap_*` and `pend_*` in `gui.c`; `io_mapmode` in
-   `io_desk.c`). `tests/levelmap.txt` covers it.
+   which is clickable: a click closes the map with Escape and starts
+   the walk at the next command prompt (`lvmap_*` and `pend_*` in
+   `gui.c`; `io_mapmode` in `io_desk.c`). `tests/levelmap.txt` covers it.
+   **The M map is graphical** (18 Dec 2026, after the owner found the
+   text map "hard to decipher"): `screen_map()` hands each square's tile
+   to `gx_levelmap()`/`gx_lmcell()`, and `levelmap()` in `gfx_sdl.c`
+   draws one square per cell of the level in place of the C900 screen,
+   zoomed to the part that is known (plus a margin, at least 24 × 12
+   squares). Squares of 16 px or more use the tile art (plain floor as a
+   dot, so walls and things stand out); smaller ones use simple symbols:
+   solid walls, a dot for floor, triangles for stairs, a box for a door,
+   a disc for a monster, a diamond for an item, numbered blocks for the
+   shops, the player as a ringed square. A key to the symbols sits under
+   the map. A click walks to that exact square, or, if a walk can't end
+   there, to stairs, a shop door or known floor beside it.
 2. **Done (branch `gui-backlog`):**
    - *Leaving items where they lie:* the right-click menu has "Step
      here, leave the item" next to an item, and "Walk here, pick nothing

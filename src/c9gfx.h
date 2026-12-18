@@ -90,6 +90,18 @@ void gx_resize_window(int w, int h);	/* for the scripted tests */
 void gx_present(void);
 int gx_save(const char *path);	/* PGM of the canvas, for tests */
 
+/* the M map of the whole level, drawn as pictures in place of the
+ * C900 screen: one square per cell of the level (up to 198 x 66),
+ * each a tile number from tiles.h. Small squares are drawn as simple
+ * symbols (solid walls, a dot for floor, triangles for stairs...),
+ * squares of 16 pixels or more as the tile art itself. */
+#define GX_LM_W		198	/* MAX_WIDTH */
+#define GX_LM_H		66	/* MAX_HEIGHT */
+void gx_levelmap(int w, int h, const char *title);	/* w 0: off */
+void gx_lmcell(int y, int x, int tile);
+int gx_lm_cell(int px, int py, int *y, int *x);	/* canvas -> level */
+int gx_lm_rect(int y, int x, int *px, int *py);	/* -> its square's size */
+
 /* io_desk.c: paint the game screen again, without showing it */
 void io_repaint(void);
 
