@@ -6,7 +6,16 @@ Windows. It uses the tile front end from the Commodore 900 port
 with 1-bit 16×16 tiles drawn at double size on a 1024×800 monochrome
 screen, and adds mouse control, proper arrow keys and a toolbar.
 
-![The town, with the right-click menu open](docs/screenshot-town.png)
+![The town in the HD-2D look](docs/screenshot-hd2d-town.png)
+
+The map is drawn as a small lit diorama, in the "HD-2D" style: pixel-art
+tiles and sprites under real lighting. Walls stand up, the torch in your
+hand flickers and throws shadows, rooms have sconces, magma seams glow,
+the town has sun and moon light, and there is bloom, a tilt-shift depth
+of field and drifting dust. All of the art is original. **F8** (or
+Ctrl/Cmd+Shift+L) switches to the classic 1-bit C900 screen:
+
+![The town, classic look, with the right-click menu open](docs/screenshot-town.png)
 
 The game itself is unchanged. Every mouse action and toolbar button
 works by giving Umoria the keystrokes a player would type. The rules,
@@ -35,6 +44,7 @@ prompts and save files are those of Umoria 5.6.
 | **See more of the map** | Make the window bigger, or go full screen. The view grows a square at a time, up to the 66 × 22 squares Umoria draws, and the tiles stay crisp. At its smallest it is the C900's 24 × 19 squares. On a high-resolution screen the tiles are drawn at double size or more, so zoom out (see below) to fit the whole 66 × 22. |
 | **Full screen** | F11 or Alt+Enter on Windows and Linux; Cmd+Ctrl+F or Option+Enter on a Mac (macOS keeps F11 for Show Desktop), or the window's green button |
 | **Zoom** | Ctrl (Cmd on a Mac) and plus makes the map tiles bigger (the art at 3x, then 4x) while the text stays the same size; minus makes them smaller again, then shows more of the map with everything smaller; Ctrl/Cmd and 0 goes back to the C900's tiles at the largest size that fits |
+| **Look** | F8, or Ctrl/Cmd+Shift+L, switches between the HD-2D look and the classic C900 screen. The choice is remembered. |
 | **Phosphor** | F9, or Ctrl/Cmd+Shift+T, switches the screen between white, green and amber. The tint and tile size are remembered for the next game. |
 | **Help** | F1 or `?` |
 
@@ -103,6 +113,9 @@ for the script commands.
 
 | Path | What |
 |---|---|
+| `src/hd2d.c` | The HD-2D renderer: terrain art made in code, lighting, shadows, particles, bloom and depth of field, all in software |
+| `tiles/art/hd_sprites.txt` | The colour sprites (original art); `tools/hdsprites.py` turns them into `src/hd_sprites.c` |
+| `tools/hdpreview.c` | Draws made-up scenes with the HD-2D renderer, for working on the look without playing |
 | `umoria/` | Umoria 5.6.0 sources (tag `v5.6.0`), with a few small portability changes listed in `docs/HANDOVER.md` |
 | `src/io_desk.c` | the screen layer, from the C900 port's `io900.c` |
 | `src/gfx_sdl.c` | the C900 screen (`c9gfx.h`) drawn in an SDL2 window |

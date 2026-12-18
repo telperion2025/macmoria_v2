@@ -39,6 +39,12 @@ void hd_render(uint32_t *out, int stride, int mapw, int maph, int tile,
     const unsigned char *tiles, const unsigned char *flags, int rowlen,
     const struct hd_view *v, unsigned ms);
 
+/* the colour sprites (hd_sprites.c, made by tools/hdsprites.py) */
+struct hd_palette { char c; unsigned char r, g, b, glow; };
+struct hd_art { int tile; const char *rows[16]; };
+extern const struct hd_palette hd_palette[];
+extern const struct hd_art hd_art[];
+
 /* the screen row (in squares, may be fractional) the view is focused
  * on, after hd_render: the player's, else the middle */
 float hd_focus_row(void);

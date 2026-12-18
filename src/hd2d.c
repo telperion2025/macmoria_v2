@@ -230,6 +230,8 @@ static void ensure_art(int w, int h)
 static int MW, MH, T, KS;		/* squares, square px, px per art px */
 static unsigned char ct[MAXH][MAXW], cf[MAXH][MAXW];
 static float chgt[MAXH][MAXW];		/* block height, 0 for none */
+static unsigned char sconce[MAXH][MAXW];	/* a sconce on its front */
+static void place_sconces(void);
 static struct hd_view V;
 static int plx = -1, ply = -1;		/* the player's square */
 /* the town's buildings: which one each square is part of, and its
@@ -392,43 +394,43 @@ static void tex(int m, int ax, int ay, int fy, struct texel *o)
 	o->s = 0.08f;
 	o->a = A_NONE;
 	switch (m) {
-	case M_FLOOR:		/* flagstones in a running bond */
-		row = ay >> 3;
-		off = (int)(hsh(row, 0, 11) & 7);
-		sx = (ax + off) >> 3;
-		lx = (ax + off) & 7;
-		ly = ay & 7;
-		n = fbm(ax * 0.35f, ay * 0.35f, 3);
-		if (lx == 0 || ly == 0) {
-			col(o, .19f, .17f, .16f);
+	case M_FLOOR: {		/* worn, irregular flagstones */
+		int cx0 = (int)floorf(ax / 10.0f), cy0 = (int)floorf(ay / 8.0f), i, j;
+		int bx = 0, by = 0;
+		float bd = 1e9f, d2 = 1e9f, px = ax + 0.5f, py = ay + 0.5f, e;
+		for (j = -1; j <= 1; j++)
+			for (i = -1; i <= 1; i++) {
+				float fx = (cx0 + i) * 10 + 2 + hf(cx0 + i, cy0 + j, 1) * 6;
+				float fyy = (cy0 + j) * 8 + 2 + hf(cx0 + i, cy0 + j, 2) * 4;
+				float d = (px - fx) * (px - fx) * 0.64f + (py - fyy) * (py - fyy);
+				if (d < bd) { d2 = bd; bd = d; bx = cx0 + i; by = cy0 + j; }
+				else if (d < d2) d2 = d;
+			}
+		e = sqrtf(d2) - sqrtf(bd);	/* how far from the joint */
+		n = fbm(ax * 0.3f, ay * 0.3f, 3);
+		if (e < 0.75f) {
+			col(o, .21f, .19f, .17f);
+			if (hf(bx, by, 5) < 0.25f && n > 0.45f)
+				col(o, .17f, .26f, .12f);	/* moss */
 			o->h = 0.05f;
-			o->s = 0.3f;	/* damp mortar */
+			o->s = 0.35f;
 			break;
 		}
-		t = 0.88f + 0.2f * hf(sx, row, 1);
-		col(o, .43f, .40f, .36f);
-		if (hf(sx, row, 2) < 0.3f)
-			col(o, .40f, .39f, .38f);
-		else if (hf(sx, row, 2) > 0.85f)
-			col(o, .45f, .40f, .34f);
+		t = 0.86f + 0.22f * hf(bx, by, 3);
+		col(o, .44f, .41f, .37f);
+		if (hf(bx, by, 4) < 0.3f)
+			col(o, .41f, .40f, .39f);
+		else if (hf(bx, by, 4) > 0.82f)
+			col(o, .47f, .41f, .34f);
 		shade(o, t * (0.84f + 0.26f * n) *
-		    (0.8f + 0.3f * vnoise(ax * 0.04f, ay * 0.04f, 6)));
-		o->h = 0.65f + 0.25f * n;
-		if (lx == 1 || ly == 1)
-			o->h -= 0.25f;
-		if (lx == 7 || ly == 7)
-			o->h -= 0.12f;
-		/* a crack across some slabs */
-		if (hf(sx, row, 3) < 0.07f && ((lx + ly + (int)(hsh(sx, row, 4) & 3)) == 8)) {
-			shade(o, 0.45f);
-			o->h -= 0.3f;
-		}
-		/* moss in the joints of a few */
-		if (hf(sx, row, 5) < 0.12f && (lx == 1 || ly == 1) && n > 0.45f)
-			col(o, .20f, .30f, .14f);
+		    (0.82f + 0.28f * vnoise(ax * 0.04f, ay * 0.04f, 6)));
+		o->h = 0.55f + 0.25f * n + 0.2f * clampf(e / 3, 0, 1);
+		if (e < 1.8f) shade(o, 0.9f);		/* worn edges */
+		if (hf(ax, ay, 8) < 0.03f) shade(o, 1.25f);	/* grit */
 		/* damp patches shine in the torchlight */
-		o->s = 0.12f + 0.5f * smooth(0.55f, 0.7f, vnoise(ax * 0.06f + 5, ay * 0.06f, 7));
+		o->s = 0.12f + 0.55f * smooth(0.55f, 0.7f, vnoise(ax * 0.05f + 5, ay * 0.05f, 7));
 		break;
+	}
 	case M_GRASS:
 		n = fbm(ax * 0.08f, ay * 0.08f, 21);
 		col(o, mixf(.24f, .44f, n), mixf(.40f, .48f, n), mixf(.14f, .20f, n));
@@ -448,7 +450,7 @@ static void tex(int m, int ax, int ay, int fy, struct texel *o)
 			o->h = 1;
 		}
 		/* worn earth in places */
-		if (fbm(ax * 0.035f + 9, ay * 0.035f, 25) > 0.71f) {
+		if (fbm(ax * 0.03f + 9, ay * 0.03f, 25) > 0.74f) {
 			col(o, .42f, .34f, .24f);
 			shade(o, 0.85f + 0.3f * hf(ax, ay, 26));
 			o->h = 0.4f * hf(ax, ay, 27);
@@ -588,17 +590,18 @@ static void tex(int m, int ax, int ay, int fy, struct texel *o)
 	}
 	case M_ROOF: {		/* overlapping shingles */
 		float c[3];
-		row = ay / 3;
-		off = (row & 1) * 2;
-		lx = (ax + off) & 3;
-		ly = ay % 3;
+		row = ay >> 2;
+		off = (row & 1) * 3;
+		lx = (ax + off) % 6;
+		ly = ay & 3;
 		roof_colour(ax >> 4, ay >> 4, c);
 		col(o, c[0], c[1], c[2]);
-		shade(o, (0.8f + 0.3f * hf((ax + off) >> 2, row, 91)) *
-		    (0.9f + 0.2f * vnoise(ax * 0.1f, ay * 0.1f, 92)));
-		o->h = 0.4f + 0.3f * ly;
-		if (lx == 0) { shade(o, 0.65f); o->h -= 0.2f; }
-		if (ly == 2) shade(o, 1.12f);
+		shade(o, (0.82f + 0.26f * hf((ax + off) / 6, row, 91)) *
+		    (0.9f + 0.2f * vnoise(ax * 0.08f, ay * 0.08f, 92)));
+		o->h = 0.3f + 0.22f * ly;
+		if (lx == 0) { shade(o, 0.7f); o->h -= 0.25f; }
+		if (ly == 0) shade(o, 0.78f);
+		if (ly == 3) shade(o, 1.1f);
 		o->s = 0.2f;
 		break;
 	}
@@ -981,6 +984,27 @@ static void draw_front(int x, int y, int t)
 			if (ow && i == 0) nx -= 0.7f;
 			if (oe && i == AP - 1) nx += 0.7f;
 			ao = 0.45f + 0.55f * smooth(0, 0.6f, (float)(fh - j) / AP);
+			if (sconce[y][x] && i >= 5 && i <= 10) {
+				/* an iron sconce with a flame */
+				int fj = j - (fh - 10);
+				if (fj >= 0 && fj <= 3 && i >= 6 && i <= 9) {
+					int core = fj >= 1 && fj <= 2 && (i == 7 || i == 8);
+					if (!(fj == 0 && (i == 6 || i == 9))) {
+						col(&a, 1, .7f, .3f);
+						a.er = core ? 4.5f : 3.0f;
+						a.eg = core ? 3.6f : 1.4f;
+						a.eb = core ? 1.6f : 0.3f;
+						a.a = A_FLAME;
+						nx = 0; nz = 0;
+					}
+				} else if (fj == 4) {
+					col(&a, .22f, .21f, .22f);
+					a.s = 0.8f; nz = 0.8f;
+				} else if (fj >= 5 && fj <= 7 && (i == 7 || i == 8)) {
+					col(&a, .18f, .17f, .18f);
+					a.s = 0.6f;
+				}
+			}
 			for (sj = 0; sj < KS; sj++)
 				for (si = 0; si < KS; si++) {
 					int px = x * T + i * KS + si;
@@ -1006,48 +1030,6 @@ struct sprite {
 	int foot;			/* lowest opaque row */
 };
 static struct sprite spr[T_FLOOR];
-
-/* the hand-drawn colour player */
-static const char *player_art[AP] = {
-	"................",
-	".....KKKK....r..",
-	"....KHHHHK..rYr.",
-	"...KHHHHHHK.rYr.",
-	"...KHSSSSHK..r..",
-	"...KSeSSeSK..W..",
-	"....KSSSSK...W..",
-	"...KCKSSKCK..W..",
-	"..KCCTTTTCCKSW..",
-	"..KCCTMMTCCKSK..",
-	"..KCCTTTTCCKK...",
-	"..KCCBBBBCCK....",
-	"...KCTTTTCK.....",
-	"....KTKKTK......",
-	"....KBKKBK......",
-	"...KBBK.KBBK....",
-};
-
-static void pal(int c, float *rgb, int *glow)
-{
-	static const struct { char c; float r, g, b; int glow; } p[] = {
-		{ 'K', .10f, .08f, .12f, 0 }, { 'H', .40f, .25f, .15f, 0 },
-		{ 'S', .91f, .70f, .54f, 0 }, { 'e', .16f, .12f, .12f, 0 },
-		{ 'C', .58f, .17f, .21f, 0 }, { 'T', .24f, .37f, .63f, 0 },
-		{ 'M', .86f, .76f, .45f, 0 }, { 'B', .30f, .19f, .12f, 0 },
-		{ 'W', .42f, .27f, .15f, 0 }, { 'r', 1.0f, .55f, .15f, 1 },
-		{ 'Y', 1.0f, .93f, .62f, 2 },
-	};
-	unsigned i;
-
-	for (i = 0; i < sizeof p / sizeof p[0]; i++)
-		if (p[i].c == c) {
-			rgb[0] = p[i].r; rgb[1] = p[i].g; rgb[2] = p[i].b;
-			*glow = p[i].glow;
-			return;
-		}
-	rgb[0] = rgb[1] = rgb[2] = 1;
-	*glow = 0;
-}
 
 /* the main colour of a tile's sprite */
 static void base_colour(int t, float *c)
@@ -1215,26 +1197,47 @@ static void colourise(int t, struct sprite *s)
 	sprite_normals(s);
 }
 
+/* a hand-drawn sprite from hd_sprites.c */
+static void from_art(const struct hd_art *art, struct sprite *s)
+{
+	int i, j, k;
+	int twinkle = art->tile == T_GEM || art->tile == T_POTION ||
+	    art->tile == T_GOLD || art->tile == T_m_coins ||
+	    art->tile == T_RING || art->tile == T_AMULET;
+
+	memset(s, 0, sizeof *s);
+	for (j = 0; j < AP; j++)
+		for (i = 0; i < AP; i++) {
+			int ch = art->rows[j][i];
+			if (ch == '.' || ch == 0) continue;
+			for (k = 0; hd_palette[k].c && hd_palette[k].c != ch; k++)
+				;
+			if (!hd_palette[k].c) continue;
+			s->r[j][i] = hd_palette[k].r;
+			s->g[j][i] = hd_palette[k].g;
+			s->b[j][i] = hd_palette[k].b;
+			s->a[j][i] = 255;
+			switch (hd_palette[k].glow) {
+			case 1: s->e[j][i] = 5; break;	/* eyes */
+			case 2: s->e[j][i] = 3; break;	/* flame */
+			case 3: s->e[j][i] = 4; break;	/* its core */
+			default:
+				if (twinkle && strchr("wcyrY", ch))
+					s->e[j][i] = 1;
+			}
+		}
+	sprite_normals(s);
+}
+
 static void init_sprites(void)
 {
-	int t, i, j;
+	int t, k;
 
 	for (t = 0; t < T_FLOOR && t < mm_ntiles; t++)
 		colourise(t, &spr[t]);
-	memset(&spr[T_PLAYER], 0, sizeof spr[T_PLAYER]);
-	for (j = 0; j < AP; j++)
-		for (i = 0; i < AP; i++) {
-			float c[3];
-			int g, ch = player_art[j][i];
-			if (ch == '.') continue;
-			pal(ch, c, &g);
-			spr[T_PLAYER].r[j][i] = (unsigned char)(c[0] * 255);
-			spr[T_PLAYER].g[j][i] = (unsigned char)(c[1] * 255);
-			spr[T_PLAYER].b[j][i] = (unsigned char)(c[2] * 255);
-			spr[T_PLAYER].a[j][i] = 255;
-			spr[T_PLAYER].e[j][i] = (unsigned char)(g ? 2 + g : 0);
-		}
-	sprite_normals(&spr[T_PLAYER]);
+	for (k = 0; hd_art[k].tile >= 0; k++)
+		if (hd_art[k].tile < T_FLOOR)
+			from_art(&hd_art[k], &spr[hd_art[k].tile]);
 }
 
 /* screen pixels per sprite art pixel: creatures stand a square and a
@@ -1274,6 +1277,8 @@ static void draw_sprite(int x, int y, int t)
 			if (s->e[j][i] == 1) {
 				a.er = a.r * 0.5f; a.eg = a.g * 0.5f; a.eb = a.b * 0.5f;
 				a.a = A_TWINKLE;
+			} else if (s->e[j][i] == 5) {
+				a.er = a.r * 1.6f; a.eg = a.g * 1.6f; a.eb = a.b * 1.6f;
 			} else if (s->e[j][i] >= 3 && t == T_PLAYER && !V.light) {
 				continue;	/* no light: an unlit torch */
 			} else if (s->e[j][i] >= 3) {
@@ -1322,14 +1327,23 @@ static float glw[MAXH + 2][MAXW + 2][3];	/* glow from nearby things */
 static float vis[MAXH + 2][MAXW + 2];		/* the torch can see it */
 static int has_torch;
 static float tlx, tly, tlz;			/* the torch, in squares */
+/* flames that light the scene: the player's torch (first, if carried)
+ * and sconces on the walls of lit rooms */
+#define MAXFIRE 12
+static struct fire {
+	float x, y, z, power, reach;
+	float vis[MAXH + 2][MAXW + 2];		/* which squares it sees */
+} fire[MAXFIRE];
+static int nfire;
 static float sunx, suny, sunz;			/* towards the sun / moon */
 static float sunc[3];
 static int has_sun;
 
-/* can the torch at the player's square see square x, y? */
-static int torch_sees(int x, int y)
+/* can a flame in square fx, fy see square x, y? */
+static int sees(int fx, int fy, int x, int y)
 {
-	float x0 = plx + 0.5f, y0 = ply + 0.5f, x1 = x + 0.5f, y1 = y + 0.5f;
+	float x0 = fx + 0.5f, y0 = fy + 0.5f, x1 = x + 0.5f, y1 = y + 0.5f;
+	int plx = fx, ply = fy;
 	float dx = x1 - x0, dy = y1 - y0, d = sqrtf(dx * dx + dy * dy), s;
 	int n, k;
 
@@ -1366,6 +1380,45 @@ static void add_glow(int x, int y, float r, float g, float b, float rad)
 		}
 }
 
+static void add_fire(int cx, int cy, float x, float y, float z, float power,
+    float reach)
+{
+	struct fire *f = &fire[nfire++];
+	int i, j, r = (int)reach;
+
+	f->x = x; f->y = y; f->z = z;
+	f->power = power;
+	f->reach = reach;
+	memset(f->vis, 0, sizeof f->vis);
+	for (j = 0; j < MH; j++)
+		for (i = 0; i < MW; i++)
+			if (known(i, j) && abs(i - cx) <= r && abs(j - cy) <= r)
+				f->vis[j + 1][i + 1] = (float)sees(cx, cy, i, j);
+}
+
+/* wall sconces: on the walls of lit rooms in the dungeon, now and then */
+static void place_sconces(void)
+{
+	int x, y;
+
+	memset(sconce, 0, sizeof sconce);
+	if (V.town)
+		return;
+	for (y = 0; y + 1 < MH; y++)
+		for (x = 0; x < MW; x++) {
+			int t = ct[y][x];
+			if (t != T_GRANITE || blk(x, y + 1) || !known(x, y + 1) ||
+			    !(cf[y + 1][x] & HD_PL))
+				continue;
+			if (hsh(x + V.wx0, y + V.wy0, 191) % 5 != 0)
+				continue;
+			if ((x > 0 && sconce[y][x - 1]) || (x > 1 && sconce[y][x - 2]) ||
+			    (x > 2 && sconce[y][x - 3]))
+				continue;
+			sconce[y][x] = 1;
+		}
+}
+
 static void setup_light(void)
 {
 	int x, y, i;
@@ -1381,9 +1434,9 @@ static void setup_light(void)
 				continue;
 			if (V.town) {
 				if (V.night) { a[0] = .055f; a[1] = .07f; a[2] = .13f; }
-				else { a[0] = .30f; a[1] = .34f; a[2] = .42f; }
+				else { a[0] = .24f; a[1] = .29f; a[2] = .40f; }
 			} else if (f & HD_PL) {
-				a[0] = .24f; a[1] = .25f; a[2] = .31f;
+				a[0] = .15f; a[1] = .16f; a[2] = .22f;
 			} else if (f & HD_TL) {
 				a[0] = .045f; a[1] = .045f; a[2] = .06f;
 			} else {
@@ -1421,17 +1474,20 @@ static void setup_light(void)
 							amb[y + 1][x + 1][i] = n[i];
 				}
 		}
-	/* the torch */
+	/* the torch, then the sconces */
+	nfire = 0;
 	has_torch = plx >= 0 && V.light > 0;
 	if (has_torch) {
 		tlx = plx + 0.78f;
 		tly = ply + 0.62f;
 		tlz = 0.82f;
-		for (y = 0; y < MH; y++)
-			for (x = 0; x < MW; x++)
-				if (known(x, y) && abs(x - plx) <= 7 && abs(y - ply) <= 7)
-					vis[y + 1][x + 1] = (float)torch_sees(x, y);
+		add_fire(plx, ply, tlx, tly, tlz, 3.4f, 7.5f);
+		memcpy(vis, fire[0].vis, sizeof vis);
 	}
+	for (y = 0; y < MH && nfire < MAXFIRE; y++)
+		for (x = 0; x < MW && nfire < MAXFIRE; x++)
+			if (sconce[y][x])
+				add_fire(x, y + 1, x + 0.5f, y + 1.12f, 0.42f, 2.6f, 6.5f);
 	/* the sun by day, the moon by night, low in the west-south-west */
 	has_sun = V.town;
 	sunx = -0.62f; suny = 0.30f; sunz = 0.72f;
@@ -1440,7 +1496,7 @@ static void setup_light(void)
 		sunx /= l; suny /= l; sunz /= l;
 	}
 	if (V.night) { sunc[0] = .16f; sunc[1] = .21f; sunc[2] = .38f; }
-	else { sunc[0] = 1.55f; sunc[1] = 1.38f; sunc[2] = 1.12f; }
+	else { sunc[0] = 1.85f; sunc[1] = 1.58f; sunc[2] = 1.18f; }
 }
 
 /* bilinear look-up in a by-square grid at a point in squares */
@@ -1653,7 +1709,7 @@ static void bake_light(void)
 {
 	float tc[3], fl = 1, tint;
 	float vx = 0, vy = 0.55f, vz = 0.835f;	/* towards the camera */
-	int x, y;
+	int x, y, f;
 
 	tint = V.town && !V.night ? 0.25f : 1.0f;
 	tc[0] = 1.0f * 3.4f * fl * tint;
@@ -1690,36 +1746,35 @@ static void bake_light(void)
 				c[1] = (a[1] * hemi + g[1]) * ao;
 				c[2] = (a[2] * hemi + g[2]) * ao;
 			}
-			if (has_torch) {
-				float Lx = tlx - P[0], Ly = tly - P[1], Lz = tlz - P[2];
+			for (f = 0; f < nfire; f++) {
+				struct fire *F = &fire[f];
+				float Lx = F->x - P[0], Ly = F->y - P[1], Lz = F->z - P[2];
 				float d2 = Lx * Lx + Ly * Ly + Lz * Lz, d = sqrtf(d2);
-				if (d < 7.5f) {
-					float v = grid1(vis, lu[2 * i], lu[2 * i + 1]);
-					if (v > 0) {
-						float att, ndl, w, sh = 1;
-						Lx /= d; Ly /= d; Lz /= d;
-						ndl = N[0] * Lx + N[1] * Ly + N[2] * Lz;
-						if (k == K_SPRITE)
-							ndl = (ndl + 0.45f) / 1.45f;
-						if (ndl > 0) {
-							w = 1 - d / 7.5f;
-							att = w * w / (1 + d2 * 0.38f);
-							if (k == K_FLOOR)
-								sh = shadow_at(shT, P[0], P[1]);
-							att *= v * sh * (0.55f + 0.45f * ao);
-							dr += tc[0] * att * ndl;
-							dg += tc[1] * att * ndl;
-							db += tc[2] * att * ndl;
-							if (ks > 0) {
-								float hx = Lx + vx, hy = Ly + vy, hz = Lz + vz;
-								float hl = 1 / sqrtf(hx * hx + hy * hy + hz * hz);
-								float nh = (N[0] * hx + N[1] * hy + N[2] * hz) * hl;
-								if (nh > 0) {
-									float s2 = nh * nh, s4 = s2 * s2, s8 = s4 * s4;
-									sp += ks * s8 * s8 * s8 * 2.2f * att;
-								}
-							}
-						}
+				float v, att, ndl, w, sh = 1, pw;
+				if (d >= F->reach) continue;
+				v = grid1(F->vis, lu[2 * i], lu[2 * i + 1]);
+				if (v <= 0) continue;
+				Lx /= d; Ly /= d; Lz /= d;
+				ndl = N[0] * Lx + N[1] * Ly + N[2] * Lz;
+				if (k == K_SPRITE)
+					ndl = (ndl + 0.45f) / 1.45f;
+				if (ndl <= 0) continue;
+				w = 1 - d / F->reach;
+				att = w * w / (1 + d2 * 0.38f);
+				if (k == K_FLOOR && f == 0 && has_torch)
+					sh = shadow_at(shT, P[0], P[1]);
+				pw = F->power / 3.4f;
+				att *= v * sh * (0.55f + 0.45f * ao) * pw;
+				dr += tc[0] * att * ndl;
+				dg += tc[1] * att * ndl;
+				db += tc[2] * att * ndl;
+				if (ks > 0) {
+					float hx = Lx + vx, hy = Ly + vy, hz = Lz + vz;
+					float hl = 1 / sqrtf(hx * hx + hy * hy + hz * hz);
+					float nh = (N[0] * hx + N[1] * hy + N[2] * hz) * hl;
+					if (nh > 0) {
+						float s2 = nh * nh, s4 = s2 * s2, s8 = s4 * s4;
+						sp += ks * s8 * s8 * s8 * 2.2f * att;
 					}
 				}
 			}
@@ -1849,6 +1904,18 @@ static void particles(float t)
 			float b = (1 - ph) * (1 - ph) * 5 * fl;
 			splat(ex * T, (tly - 0.05f - ez) * T, b, b * 0.42f, b * 0.08f, 0);
 		}
+	/* sparks from the sconces */
+	for (i = has_torch; i < nfire; i++) {
+		int e;
+		for (e = 0; e < 5; e++) {
+			float life = 1.3f + hf(i, e, 175) * 0.8f;
+			float ph = fmodf(t / life + hf(e, i, 176), 1);
+			float ex = fire[i].x + sinf(ph * 5 + e) * 0.05f * (1 + ph * 2);
+			float ez = fire[i].z + 0.2f + ph * 0.55f;
+			float b = (1 - ph) * (1 - ph) * 4 * fl;
+			splat(ex * T, (fire[i].y - 0.1f - ez) * T, b, b * 0.42f, b * 0.08f, 0);
+		}
+	}
 	/* sparks rising from magma and runes */
 	for (y = 0; y < MH; y++)
 		for (x = 0; x < MW; x++) {
@@ -2090,6 +2157,7 @@ void hd_render(uint32_t *out, int stride, int mapw, int maph, int tile,
 				chgt[y][x] = c == T_RUBBLE ? 0.3f : 0.6f;
 		}
 	label_buildings();
+	place_sconces();
 	focus_row = ply >= 0 ? ply + 0.6f : MH * 0.5f;
 	ensure(MW * T, MH * T);
 	ensure_art(MW * AP, MH * AP);

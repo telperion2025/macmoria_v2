@@ -31,7 +31,7 @@ endif()
 
 file(GLOB UMORIA_SOURCES ${CMAKE_SOURCE_DIR}/umoria/*.c)
 set(DESKTOP_SOURCES
-  src/io_desk.c src/gui.c src/gfx_sdl.c src/sys.c src/tiledata.c src/hd2d.c)
+  src/io_desk.c src/gui.c src/gfx_sdl.c src/sys.c src/tiledata.c src/hd2d.c src/hd_sprites.c)
 
 if(APPLE)
   # MacMoria.app: the game, its data files and icon in Contents/Resources

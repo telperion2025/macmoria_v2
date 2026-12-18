@@ -421,12 +421,13 @@ void gx_xor(int x, int y, int w, int h)
 				}
 }
 
+/* frames are drawn in the rules' colour (gold in the HD look) */
 void gx_frame(int x, int y, int w, int h)
 {
-	gx_fill(x, y, w, 1, 1);
-	gx_fill(x, y + h - 1, w, 1, 1);
-	gx_fill(x, y, 1, h, 1);
-	gx_fill(x + w - 1, y, 1, h, 1);
+	gx_fill(x, y, w, 1, 2);
+	gx_fill(x, y + h - 1, w, 1, 2);
+	gx_fill(x, y, 1, h, 2);
+	gx_fill(x + w - 1, y, 1, h, 2);
 }
 
 static void glyph(int x, int y, int ch)
@@ -862,13 +863,18 @@ static void frame(void)
 				if (!touched[j][i])
 					continue;
 				if (v)
-					*p = ink;
+					*p = v == 2 ? rule : ink;
 				else	/* a panel: the map dimmed under it */
 					*p = 0xFF000000u + ((*p >> 2) & 0x3F3F3Fu) +
 					    ((paper >> 1) & 0x7F7F7Fu);
 				continue;
 			}
-			*p = v == 0 ? paper : v == 2 ? rule : ink;
+			if (v == 0 && !classic) {
+				/* a soft vertical gradient behind the text */
+				int k = 10 * j / GX_H;
+				*p = paper + (Uint32)((k << 16) | (k << 8) | (k + k / 2));
+			} else
+				*p = v == 0 ? paper : v == 2 ? rule : ink;
 		}
 }
 

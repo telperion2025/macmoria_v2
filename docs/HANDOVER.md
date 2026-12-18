@@ -37,7 +37,9 @@ workarounds in `mkport.py`, `c900.c` and the `/dev/mem` renderer.
    a rogue-like set (`hjkl`, where digits start a repeat count).
    `gui.c` checks `rogue_like_commands` and sends the right keys. Any
    new command must define both (see `struct button` and `pm_add_dir`).
-3. **The C900 look stays.** The canvas is the C900's 1024×800
+3. **The C900 look stays, as an option.** Since 18 Dec 2026 the map is
+   drawn in an HD-2D style by default (`src/hd2d.c`); F8 switches back to
+   the classic screen described here. The canvas is the C900's 1024×800
    monochrome screen, pixel for pixel as `c9gfx.c` draws it, plus an
    80-pixel toolbar strip underneath. A bigger window shows more map
    squares in the same style; the panel and messages move with it. The GUI draws in the same 1-bit

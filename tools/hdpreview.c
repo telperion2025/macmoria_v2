@@ -1,7 +1,9 @@
 /*
  * hdpreview.c - draw made-up scenes with the HD-2D renderer, for
  * working on the look without playing: hdpreview OUT.ppm SCENE [MS] [TILE]
- * SCENE is dungeon, town or night.
+ * SCENE is dungeon, town or night. Build it with
+ *   cc -O2 -Isrc tools/hdpreview.c src/hd2d.c src/hd_sprites.c \
+ *     src/tiledata.c -lm -lpthread
  */
 #include <stdio.h>
 #include <stdlib.h>
