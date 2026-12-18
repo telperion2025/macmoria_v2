@@ -206,9 +206,16 @@ Roughly in order of value:
    pixels, with Ctrl/Cmd and plus; the text keeps its size). Both are
    kept in a `settings` file beside the save. Colour is not wanted.
    The tint can't be seen in the test screenshots, which are 1-bit.
-5. **Distribution:** Developer ID signing and notarisation on macOS; an
-   AppImage on Linux; a Windows installer or zip with an icon (there's
-   no `.rc`/`.icns` yet).
+5. **Distribution:** *Mac app done:* `MacMoria.app` has an icon
+   (`macos/MacMoria.icns`, drawn from the tiles by `tools/mkicon.py`), a
+   full Info.plist (`macos/Info.plist.in`: version, role-playing games
+   category, macOS 10.13+, high-DPI), and `macos/package.sh` makes a
+   drag-to-Applications disk image. Developer ID signing and
+   notarisation are wired into the script and CI but need the owner's
+   Apple Developer certificate (repository secrets); until then the app
+   is ad-hoc signed and Gatekeeper asks on first launch. Still to do: an
+   AppImage on Linux; a Windows installer or zip with an icon (no `.rc`
+   yet).
 6. **Staying on Umoria 5.6** (decided 17 December 2026): no move to
    the 5.7.x C++ rewrite.
 

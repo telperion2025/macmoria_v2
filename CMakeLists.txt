@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
-project(macmoria C)
+# macOS 10.13 is the oldest that SDL 2.30 and the universal build support
+set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Oldest macOS to run on")
+project(macmoria VERSION 0.1.0 LANGUAGES C)
 
 # Umoria 5.6 with the C900 tile front end, as a desktop game (SDL2).
 #
@@ -28,12 +30,23 @@ set(DESKTOP_SOURCES
   src/io_desk.c src/gui.c src/gfx_sdl.c src/sys.c src/tiledata.c)
 
 if(APPLE)
+  # MacMoria.app: the game, its data files and icon in Contents/Resources
   set(MACOSX_BUNDLE_BUNDLE_NAME MacMoria)
+  set(MACOSX_BUNDLE_EXECUTABLE_NAME MacMoria)
   set(MACOSX_BUNDLE_GUI_IDENTIFIER org.macmoria.MacMoria)
+  set(MACOSX_BUNDLE_ICON_FILE MacMoria.icns)
+  set(MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
+  set(MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION})
+  set(MACOSX_BUNDLE_COPYRIGHT "Umoria (C) 1989-2008 James E. Wilson, Robert A. Koeneke, David J. Grabiner. GPL-3.0-or-later.")
+  set(MACMORIA_MIN_MACOS ${CMAKE_OSX_DEPLOYMENT_TARGET})
   file(GLOB DATA_FILES ${CMAKE_SOURCE_DIR}/data/*)
-  set_source_files_properties(${DATA_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
-  add_executable(macmoria MACOSX_BUNDLE ${UMORIA_SOURCES} ${DESKTOP_SOURCES} ${DATA_FILES})
-  set_target_properties(macmoria PROPERTIES OUTPUT_NAME MacMoria)
+  set(ICON_FILE ${CMAKE_SOURCE_DIR}/macos/MacMoria.icns)
+  set_source_files_properties(${DATA_FILES} ${ICON_FILE}
+    PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+  add_executable(macmoria MACOSX_BUNDLE
+    ${UMORIA_SOURCES} ${DESKTOP_SOURCES} ${DATA_FILES} ${ICON_FILE})
+  set_target_properties(macmoria PROPERTIES OUTPUT_NAME MacMoria
+    MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/macos/Info.plist.in)
 elseif(WIN32)
   add_executable(macmoria WIN32 ${UMORIA_SOURCES} ${DESKTOP_SOURCES})
 else()

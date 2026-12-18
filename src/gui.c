@@ -305,6 +305,18 @@ static int avoid(int y, int x)	/* passable, but not on the way */
 	    t == TV_STORE_DOOR || monster_at(y, x);
 }
 
+/* for the clickrel test helper: a square a click would walk to */
+static unsigned char reach[MAX_HEIGHT][MAX_WIDTH];
+static int clickrel_ok(int y, int x)
+{
+	return y > 0 && x > 0 && y < cur_height - 1 && x < cur_width - 1 &&
+	    x - panel_col_prt - io_map_ox >= 0 &&
+	    x - panel_col_prt - io_map_ox < GX_MAPW &&
+	    y - panel_row_prt - io_map_oy >= 0 &&
+	    y - panel_row_prt - io_map_oy < GX_MAPH &&
+	    passable(y, x) && reach[y][x] && !avoid(y, x);
+}
+
 /* the first step from the player towards y, x, or 0 */
 static int path_step(int ty, int tx)
 {
@@ -486,11 +498,9 @@ static int lvmap_cell(int px, int py, int *r, int *c)
 /* the square to walk to for map cell r, c: stairs or a shop door if
  * the block has one, else the known floor nearest its middle. Returns
  * 1 with y, x set, or 0 (and why in *why) */
-/* the squares a walk from the player could end on: reached over known
- * ground, the same way path_step() searches (stairs, doors, traps and
- * monsters only as the last square) */
-static unsigned char reach[MAX_HEIGHT][MAX_WIDTH];
-
+/* find_reach() sets reach[][]: the squares a walk from the player could
+ * end on, reached over known ground, the same way path_step() searches
+ * (stairs, doors, traps and monsters only as the last square) */
 static void find_reach(void)
 {
 	static int qy[MAX_HEIGHT * MAX_WIDTH], qx[MAX_HEIGHT * MAX_WIDTH];
@@ -1351,6 +1361,7 @@ static void script_step(void)
 	char line[512], a[256], b[64], c[64];
 	SDL_Event e;
 	int n;
+	long at = ftell(script);
 
 	if (fgets(line, sizeof line, script) == NULL) {
 		quitting = 1;
@@ -1371,6 +1382,14 @@ static void script_step(void)
 		return;
 	}
 	n = sscanf(line, "%255s %63s %63s", a, b, c);
+	if (n >= 2 && (!strcmp(a, "clickrel") || !strcmp(a, "clickobj")) &&
+	    context() == CX_MORE) {
+		/* a monster in the town did something: let the game get
+		 * back to its prompt, then click */
+		push(' ');
+		fseek(script, at, SEEK_SET);
+		return;
+	}
 	if (n >= 2 && !strcmp(a, "key")) {
 		e.type = SDL_KEYDOWN;
 		e.key.keysym.sym = SDL_GetKeyFromName(b);
@@ -1391,10 +1410,45 @@ static void script_step(void)
 			event(&e);
 		}
 	} else if (n >= 3 && !strcmp(a, "clickrel")) {
-		/* test helper: click DX, DY squares from the player */
-		int x = (char_col + atoi(b) - panel_col_prt - io_map_ox) *
+		/* test helper: click DX, DY squares from the player. The
+		 * player can start anywhere in the town, so if that square
+		 * is off the level or the screen, can't be walked to, or is
+		 * a shop door or stairs, click the nearest square that is
+		 * fine, preferring the mirror image (-DX, -DY) */
+		int dx = atoi(b), dy = atoi(c), i, tx, ty, x, y, bd = 1 << 30;
+		int wy = char_row + dy, wx = char_col + dx;
+		find_reach();
+		for (i = 0; i < 5; i++) {
+			if (i == 4) {	/* none of the four: search */
+				for (ty = 1; ty < cur_height - 1; ty++)
+					for (tx = 1; tx < cur_width - 1; tx++) {
+						int dd = (ty - wy) * (ty - wy) +
+						    (tx - wx) * (tx - wx);
+						if (dd < bd && (abs(ty - char_row) > 1 ||
+						    abs(tx - char_col) > 1) &&
+						    clickrel_ok(ty, tx)) {
+							bd = dd;
+							dy = ty - char_row;
+							dx = tx - char_col;
+						}
+					}
+				break;
+			}
+			ty = char_row + (i & 2 ? -dy : dy);
+			tx = char_col + (i & 1 ? -dx : dx);
+			if (clickrel_ok(ty, tx)) {
+				dy = ty - char_row;
+				dx = tx - char_col;
+				break;
+			}
+		}
+		if (getenv("MACMORIA_TRACE"))
+			fprintf(stderr, "[clickrel] from %d,%d to %d,%d cx=%d\n",
+			    char_row, char_col, char_row + dy, char_col + dx,
+			    context());
+		x = (char_col + dx - panel_col_prt - io_map_ox) *
 		    GX_TILE + GX_TILE / 2;
-		int y = (char_row + atoi(c) - panel_row_prt - io_map_oy) *
+		y = (char_row + dy - panel_row_prt - io_map_oy) *
 		    GX_TILE + GX_TILE / 2;
 		mouse_x = x; mouse_y = y;
 		e.type = SDL_MOUSEMOTION;
@@ -1443,7 +1497,7 @@ static void script_step(void)
 			if (y > GX_MAP_PX_H - GX_TILE / 2) y = GX_MAP_PX_H - GX_TILE / 2;
 			{
 				snprintf(line, sizeof line, "click %d %d", x, y);
-				fprintf(stderr, "clickobj %s -> %s\n", b, line);
+				fprintf(stderr, "clickobj %s -> %s cx=%d\n", b, line, context());
 				mouse_x = x; mouse_y = y;
 				e.type = SDL_MOUSEBUTTONDOWN;
 				e.button.x = x; e.button.y = y;

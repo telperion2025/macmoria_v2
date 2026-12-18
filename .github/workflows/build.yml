@@ -27,17 +27,54 @@ jobs:
 
   macos:
     runs-on: macos-latest
+    env:
+      HAVE_SIGNING: ${{ secrets.MACOS_CERT_P12 != '' }}
     steps:
       - uses: actions/checkout@v4
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMACMORIA_BUNDLE_SDL=ON -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
       - run: cmake --build build -j4
       - run: tests/smoke.sh "$PWD/build/MacMoria.app/Contents/MacOS/MacMoria"
-      - name: package
+      - name: check the bundle
         run: |
-          codesign --force --deep -s - build/MacMoria.app
-          ditto -c -k --keepParent build/MacMoria.app MacMoria-macos.zip
+          app=build/MacMoria.app/Contents
+          plutil -lint $app/Info.plist
+          test -s $app/Resources/MacMoria.icns
+          test -s $app/Resources/news
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' $app/Info.plist)" = MacMoria.icns
+          lipo -archs $app/MacOS/MacMoria | grep -q arm64
+          lipo -archs $app/MacOS/MacMoria | grep -q x86_64
+      # Developer ID signing and notarisation run only when the repository
+      # has these secrets; otherwise the app is signed ad hoc.
+      - name: import the signing certificate
+        if: env.HAVE_SIGNING == 'true'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          kc=$RUNNER_TEMP/sign.keychain-db; pw=$(uuidgen)
+          echo "$MACOS_CERT_P12" | base64 --decode > $RUNNER_TEMP/cert.p12
+          security create-keychain -p "$pw" $kc
+          security set-keychain-settings -lut 3600 $kc
+          security unlock-keychain -p "$pw" $kc
+          security import $RUNNER_TEMP/cert.p12 -k $kc -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$pw" $kc
+          security list-keychains -d user -s $kc $(security list-keychains -d user | tr -d '"')
+          id=$(security find-identity -v -p codesigning $kc | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -1)
+          echo "MACMORIA_SIGN_ID=$id" >> $GITHUB_ENV
+          if [ -n "$APPLE_ID" ]; then
+            xcrun notarytool store-credentials macmoria --apple-id "$APPLE_ID" \
+              --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --keychain $kc
+            echo "MACMORIA_NOTARY_PROFILE=macmoria" >> $GITHUB_ENV
+          fi
+      - name: package
+        run: macos/package.sh build dist
       - uses: actions/upload-artifact@v4
-        with: { name: MacMoria-macos, path: MacMoria-macos.zip }
+        with: { name: MacMoria-macos, path: dist/MacMoria-macos.zip }
+      - uses: actions/upload-artifact@v4
+        with: { name: MacMoria-macos-dmg, path: dist/*.dmg }
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: screenshots-macos, path: smoke-out/*.pgm }

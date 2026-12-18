@@ -64,6 +64,32 @@ On Windows, build with MSYS2's MinGW-w64 toolchain (see
 from `data/` beside the program, or from the app's Resources folder on
 macOS.
 
+### The Mac app
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMACMORIA_BUNDLE_SDL=ON \
+  -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+cmake --build build -j8
+macos/package.sh build dist   # dist/MacMoria-0.1.0.dmg and MacMoria-macos.zip
+```
+
+This makes `MacMoria.app`, a universal (Apple silicon and Intel) app
+for macOS 10.13 or later with SDL2 built in, so it needs nothing else
+installed. Open the disk image and drag MacMoria onto Applications.
+Saved games, scores and settings go in
+`~/Library/Application Support/MacMoria/MacMoria/`.
+
+Without a Developer ID the app is signed ad hoc, and macOS asks the
+first time it opens: right-click MacMoria and choose **Open**, or use
+**Open Anyway** in System Settings > Privacy & Security. To sign and
+notarise, set `MACMORIA_SIGN_ID` (and `MACMORIA_NOTARY_PROFILE`) before
+running `macos/package.sh`; see the top of that script. The CI does the
+same when the repository has the `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`,
+`APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` secrets.
+
+The icon (`macos/MacMoria.icns`) is drawn from the game's own tiles by
+`tools/mkicon.py`.
+
 ## Testing
 
 `tests/smoke.sh PROGRAM` plays a scripted session headless: it creates
