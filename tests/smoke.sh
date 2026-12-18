@@ -47,7 +47,7 @@ test "$(grep -c "^\[walk\]" "$out/resize-trace.txt")" = 2 ||
   { echo "FAIL: a click with 64-pixel tiles did not walk:"; grep "^\[walk\]" "$out/resize-trace.txt"; exit 1; }
 grep -q "^\[settings\] tint green, tile 64" "$out/resize-trace.txt" ||
   { echo "FAIL: F9 did not change the phosphor:"; grep "^\[settings\]" "$out/resize-trace.txt"; exit 1; }
-test "$(tr -d '\r' <"$out/home/settings" | tr '\n' ' ')" = "tint green tile 48 zoomout 0 " ||
+test "$(tr -d '\r' <"$out/home/settings" | tr '\n' ' ')" = "tint green tile 48 zoomout 0 look hd " ||
   { echo "FAIL: settings not kept:"; cat "$out/home/settings"; exit 1; }
 rm -f "$out/home/settings"	# the later runs start from the defaults
 # the biggest map view, 66 x 22: a new character, clicks and toolbar

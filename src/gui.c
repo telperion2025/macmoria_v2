@@ -13,7 +13,9 @@
  *              F11, Alt/Option+Enter or Cmd+Ctrl+F; Ctrl/Cmd and plus
  *              make the tiles bigger (48 and 64 pixels), minus smaller
  *              and then shows more map, 0 resets; F9 or Ctrl/Cmd+Shift+T
- *              changes the phosphor (white, green, amber)
+ *              changes the phosphor (white, green, amber); F8 or
+ *              Ctrl/Cmd+Shift+L switches between the HD-2D look and
+ *              the classic C900 screen
  *   map        hover to describe a square; left-click to walk there
  *              (doors are opened on the way, monsters attacked when
  *              adjacent); right-click for a menu of actions; when the
@@ -1085,6 +1087,13 @@ static int key(SDL_KeyboardEvent *e)
 		eat_text = 1;
 		return 0;
 	}
+	/* the look: HD-2D or the C900's own */
+	if (k == SDLK_F8 || (k == SDLK_l && (mod & KMOD_SHIFT) &&
+	    (mod & (KMOD_CTRL | KMOD_GUI)))) {
+		gx_look();
+		eat_text = 1;
+		return 0;
+	}
 	/* zoom: Ctrl or Cmd with - (more map), = or + (bigger), 0 (reset) */
 	if ((mod & (KMOD_CTRL | KMOD_GUI)) && (k == SDLK_MINUS ||
 	    k == SDLK_KP_MINUS || k == SDLK_EQUALS || k == SDLK_PLUS ||
@@ -1586,7 +1595,12 @@ int gui_getkey(void)
 		gx_present();
 		if (scripted())
 			script_step();
-		else if (SDL_WaitEvent(&e))
+		else if (gx_animating()) {
+			/* the torch flickers and the dust drifts: draw again
+			 * about 30 times a second while waiting */
+			if (SDL_WaitEventTimeout(&e, 33))
+				event(&e);
+		} else if (SDL_WaitEvent(&e))
 			event(&e);
 	}
 }

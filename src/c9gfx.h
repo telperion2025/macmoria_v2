@@ -102,6 +102,14 @@ void gx_lmcell(int y, int x, int tile);
 int gx_lm_cell(int px, int py, int *y, int *x);	/* canvas -> level */
 int gx_lm_rect(int y, int x, int *px, int *py);	/* -> its square's size */
 
+/* the HD-2D look (hd2d.h): what is known about each map square, and
+ * where the map is in the level; F8 switches to the classic screen */
+struct hd_view;
+void gx_cell(int x, int y, int flags);
+void gx_view(const struct hd_view *v);
+void gx_look(void);
+int gx_animating(void);
+
 /* io_desk.c: paint the game screen again, without showing it */
 void io_repaint(void);
 

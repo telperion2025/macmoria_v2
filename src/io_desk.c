@@ -28,6 +28,7 @@
 #include "c9gfx.h"
 #include "tiles.h"
 #include "gui.h"
+#include "hd2d.h"
 
 
 #define SROWS	24
@@ -200,6 +201,25 @@ int n, w;
 	dst[w] = 0;
 }
 
+/* what is known about the dungeon square at screen row r, column c,
+ * for the HD-2D look */
+static int cellflags(r, c)
+int r, c;
+{
+	int y = r + panel_row_prt, x = c + panel_col_prt, f;
+	register cave_type *p;
+
+	if (y < 0 || x < 0 || y >= cur_height || x >= cur_width)
+		return (0);
+	p = &cave[y][x];
+	f = HD_IN;
+	if (p->pl) f |= HD_PL;
+	if (p->tl) f |= HD_TL;
+	if (p->fm) f |= HD_FM;
+	if (p->lr) f |= HD_ROOM;
+	return (f);
+}
+
 /* paint the game screen into c9gfx; gx_flush() then shows it. Also
  * called by gfx_sdl.c when the window's size changes the map view. */
 void io_repaint(void)
@@ -287,7 +307,23 @@ void io_repaint(void)
 		for (x = 0; x < GX_MAPW; x++) {
 			k = tl[oy + y][ox + x];
 			gx_tile(x, y, k < 0 ? T_UNKNOWN : k);
+			gx_cell(x, y, cellflags(oy + y, ox + x));
 		}
+	{
+		struct hd_view v;
+
+		v.town = dun_level == 0;
+		v.depth = dun_level;
+		/* the town is lit by day; at night only the shops are */
+		v.night = v.town && char_row >= 0 && char_row < cur_height &&
+		    !cave[char_row][char_col].pl;
+		v.wx0 = ox + panel_col_prt;
+		v.wy0 = oy + panel_row_prt;
+		v.ww = cur_width;
+		v.wh = cur_height;
+		v.light = player_light ? 2 : 0;
+		gx_view(&v);
+	}
 }
 
 static void paint()

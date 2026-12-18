@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <SDL.h>
 #include "c9gfx.h"
+#include "hd2d.h"
 #include "tiles.h"
 
 extern const int mm_ntiles;
@@ -47,6 +48,15 @@ static int zoom_out;		/* scale steps below the largest that fits */
 static int fixed_w = 24, fixed_h = 19;	/* the squares MACMORIA_MAP asked for */
 
 static unsigned char mapt[GX_MAPH_MAX][GX_MAPW_MAX];
+static unsigned char mapf[GX_MAPH_MAX][GX_MAPW_MAX];	/* HD_ flags */
+static int lm_w;		/* the level map's width; 0: not showing */
+static struct hd_view hdv;
+
+/* the look: the HD-2D diorama, or the C900's 1-bit screen */
+static int classic;
+/* while the overlay draws over the HD map: which pixels it touched */
+static unsigned char touched[GX_H_MAX][GX_W_MAX];
+static int marking;
 static char ptext[GX_PROWS][GX_PCOLS];
 static char mtext[GX_MROWS][GX_MCOLS];
 static char pgtext[GX_PGROWS][GX_PGCOLS];
@@ -59,8 +69,9 @@ static const struct { const char *name; Uint32 ink; } tints[] = {
 };
 #define NTINTS	(int)(sizeof tints / sizeof tints[0])
 static int tint;
-#define INK	(tints[tint].ink)
-#define PAPER	0xFF000000u
+#define INK	(classic ? tints[tint].ink : 0xFFEFE6D0u)
+#define PAPER	(classic ? 0xFF000000u : 0xFF12151Fu)
+#define RULE	0xFFB8955Au	/* gold rules between the parts, HD look */
 
 /* ---------------------------------------------------------------- */
 /* settings kept between games: the phosphor, the tile size and zoom */
@@ -85,6 +96,8 @@ static void load_settings(void)
 			gx_tilepx = atoi(v);
 		if (!strcmp(k, "zoomout") && atoi(v) >= 0 && atoi(v) < 8)
 			zoom_out = atoi(v);
+		if (!strcmp(k, "look"))
+			classic = !strcmp(v, "classic");
 	}
 	fclose(f);
 }
@@ -95,12 +108,31 @@ static void save_settings(void)
 
 	if (f == NULL)
 		return;
-	fprintf(f, "tint %s\ntile %d\nzoomout %d\n", tints[tint].name,
-	    gx_tilepx, zoom_out);
+	fprintf(f, "tint %s\ntile %d\nzoomout %d\nlook %s\n", tints[tint].name,
+	    gx_tilepx, zoom_out, classic ? "classic" : "hd");
 	fclose(f);
 	if (getenv("MACMORIA_TRACE"))
-		fprintf(stderr, "[settings] tint %s, tile %d, zoom out %d\n",
-		    tints[tint].name, gx_tilepx, zoom_out);
+		fprintf(stderr, "[settings] tint %s, tile %d, zoom out %d, look %s\n",
+		    tints[tint].name, gx_tilepx, zoom_out, classic ? "classic" : "hd");
+}
+
+/* switch between the HD-2D look and the classic C900 screen */
+void gx_look(void)
+{
+	classic = !classic;
+	save_settings();
+	gx_present();
+}
+
+/* is the picture moving (flicker, dust), so worth drawing again? */
+int gx_animating(void)
+{
+	Uint32 f;
+
+	if (classic || win == NULL)
+		return 0;
+	f = SDL_GetWindowFlags(win);
+	return !(f & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN));
 }
 
 void gx_tint(void)
@@ -143,6 +175,7 @@ static int set_map(int mw, int mh)
 	gx_maph = mh;
 	laid_tile = gx_tilepx;
 	memset(mapt, 0, sizeof mapt);
+	memset(mapf, 0, sizeof mapf);
 	if (ren == NULL)
 		return 0;
 	if (tex)
@@ -298,6 +331,26 @@ void gx_tile(int x, int y, int t)
 		mapt[y][x] = (unsigned char)t;
 }
 
+void gx_cell(int x, int y, int flags)
+{
+	if (x >= 0 && y >= 0 && x < GX_MAPW && y < GX_MAPH)
+		mapf[y][x] = (unsigned char)flags;
+}
+
+void gx_view(const struct hd_view *v)
+{
+	hdv = *v;
+}
+
+/* is the HD map showing (not a text page, the level map or the C900) */
+static int hd_map(void)
+{
+	return !classic && !pgmode && !lm_w;
+}
+
+#define MARK(x, y) do { if (marking && (x) < GX_MAP_PX_W && \
+	(y) < GX_MAP_PX_H) touched[y][x] = 1; } while (0)
+
 static void puttext(char *line, int cols, int col, const char *s)
 {
 	while (*s && col < cols)
@@ -349,8 +402,10 @@ void gx_fill(int x, int y, int w, int h, int v)
 	for (j = y; j < y + h; j++)
 		if (j >= 0 && j < GX_H)
 			for (i = x; i < x + w; i++)
-				if (i >= 0 && i < GX_W)
+				if (i >= 0 && i < GX_W) {
 					fb[j][i] = (unsigned char)v;
+					MARK(i, j);
+				}
 }
 
 void gx_xor(int x, int y, int w, int h)
@@ -360,8 +415,10 @@ void gx_xor(int x, int y, int w, int h)
 	for (j = y; j < y + h; j++)
 		if (j >= 0 && j < GX_H)
 			for (i = x; i < x + w; i++)
-				if (i >= 0 && i < GX_W)
+				if (i >= 0 && i < GX_W) {
 					fb[j][i] ^= 1;
+					MARK(i, j);
+				}
 }
 
 void gx_frame(int x, int y, int w, int h)
@@ -385,8 +442,10 @@ static void glyph(int x, int y, int ch)
 		if (y + gy < 0 || y + gy >= GX_H)
 			continue;
 		for (b = 0; b < 8; b++)
-			if (x + b >= 0 && x + b < GX_W)
+			if (x + b >= 0 && x + b < GX_W) {
 				fb[y + gy][x + b] = (v >> (7 - b)) & 1;
+				MARK(x + b, y + gy);
+			}
 	}
 }
 
@@ -436,7 +495,7 @@ static void tile(int tx, int ty, int t)
 /* the M map: the whole level, one square per cell                   */
 
 static unsigned char lmt[GX_LM_H][GX_LM_W];
-static int lm_w, lm_h;			/* the level's size; 0: no map */
+static int lm_h;			/* the level's size */
 static char lm_title[96];
 static int lm_s, lm_x0, lm_y0;		/* square size, top left */
 #define LM_TOP		40		/* the title above the map */
@@ -759,24 +818,63 @@ static void c900(void)
 		for (r = 0; r < GX_PGROWS; r++)
 			textrow(GX_PG_X, GX_PG_Y + r * GX_PG_PITCH,
 			    pgtext[r], GX_PGCOLS);
-	} else {
+	} else if (classic) {
 		for (y = 0; y < GX_MAPH; y++)
 			for (x = 0; x < GX_MAPW; x++)
 				tile(x, y, mapt[y][x]);
 	}
-	gx_fill(GX_MAP_PX_W + 4, 0, 2, GX_MAP_PX_H, 1);	/* panel rule */
+	gx_fill(GX_MAP_PX_W + 4, 0, 2, GX_MAP_PX_H, 2);	/* panel rule */
 	for (r = 0; r < GX_PROWS; r++)
 		if (GX_PANEL_Y + r * GX_ROW_PITCH + 16 <= GX_MAP_PX_H)
 			textrow(GX_PANEL_X, GX_PANEL_Y + r * GX_ROW_PITCH,
 			    ptext[r], GX_PCOLS);
-	gx_fill(0, GX_MAP_PX_H + 4, GX_W, 2, 1);	/* message rule */
+	gx_fill(0, GX_MAP_PX_H + 4, GX_W, 2, 2);	/* message rule */
 	for (r = 0; r < GX_MROWS; r++)
 		textrow(0, GX_MSG_Y + r * GX_ROW_PITCH, mtext[r], GX_MCOLS);
 }
 
+/* the whole canvas, in rgba[]: the C900 screen and the GUI, with the HD
+ * map under them */
+static void frame(void)
+{
+	int i, j, hd = hd_map();
+	Uint32 ink = INK, paper = PAPER, rule = classic ? INK : RULE;
+
+	c900();
+	if (hd) {
+		for (j = 0; j < GX_MAP_PX_H; j++)
+			memset(touched[j], 0, GX_MAP_PX_W);
+		marking = 1;
+	}
+	gui_overlay();
+	marking = 0;
+	if (hd)
+		hd_render(rgba, GX_W, GX_MAPW, GX_MAPH, GX_TILE, &mapt[0][0],
+		    &mapf[0][0], GX_MAPW_MAX, &hdv,
+		    getenv("MACMORIA_SCRIPT") ? 1500 : SDL_GetTicks());
+	for (j = 0; j < GX_H; j++)
+		for (i = 0; i < GX_W; i++) {
+			Uint32 *p = &rgba[j * GX_W + i];
+			int v = fb[j][i];
+
+			if (hd && i < GX_MAP_PX_W && j < GX_MAP_PX_H) {
+				/* the GUI over the map: its marks on a dimmed map */
+				if (!touched[j][i])
+					continue;
+				if (v)
+					*p = ink;
+				else	/* a panel: the map dimmed under it */
+					*p = 0xFF000000u + ((*p >> 2) & 0x3F3F3Fu) +
+					    ((paper >> 1) & 0x7F7F7Fu);
+				continue;
+			}
+			*p = v == 0 ? paper : v == 2 ? rule : ink;
+		}
+}
+
 void gx_present(void)
 {
-	int i, j, ow, oh;
+	int ow, oh;
 
 	if (ren == NULL)
 		return;
@@ -792,11 +890,7 @@ void gx_present(void)
 		SDL_SetTextureScaleMode(tex,
 		    fits ? SDL_ScaleModeNearest : SDL_ScaleModeLinear);
 	}
-	c900();
-	gui_overlay();
-	for (j = 0; j < GX_H; j++)
-		for (i = 0; i < GX_W; i++)
-			rgba[j * GX_W + i] = fb[j][i] ? INK : PAPER;
+	frame();
 	SDL_UpdateTexture(tex, NULL, rgba, GX_W * 4);
 	SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
 	SDL_RenderClear(ren);
@@ -817,12 +911,25 @@ int gx_save(const char *path)
 
 	if (f == NULL)
 		return -1;
-	c900();
-	gui_overlay();
-	fprintf(f, "P5\n%d %d\n255\n", GX_W, GX_H);
-	for (j = 0; j < GX_H; j++)
-		for (i = 0; i < GX_W; i++)
-			fputc(fb[j][i] ? 232 : 0, f);
+	frame();
+	if (strlen(path) > 4 && !strcmp(path + strlen(path) - 4, ".ppm")) {
+		fprintf(f, "P6\n%d %d\n255\n", GX_W, GX_H);
+		for (j = 0; j < GX_H; j++)
+			for (i = 0; i < GX_W; i++) {
+				Uint32 p = rgba[j * GX_W + i];
+				fputc(p >> 16 & 255, f);
+				fputc(p >> 8 & 255, f);
+				fputc(p & 255, f);
+			}
+	} else {
+		fprintf(f, "P5\n%d %d\n255\n", GX_W, GX_H);
+		for (j = 0; j < GX_H; j++)
+			for (i = 0; i < GX_W; i++) {
+				Uint32 p = rgba[j * GX_W + i];
+				fputc(((p >> 16 & 255) * 77 + (p >> 8 & 255) * 150 +
+				    (p & 255) * 29) >> 8, f);
+			}
+	}
 	fclose(f);
 	return 0;
 }
