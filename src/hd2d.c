@@ -17,9 +17,10 @@
  *  4. Post: bloom, tilt-shift depth of field with a little haze, filmic
  *     tone mapping, colour grading, vignette.
  *
- * All terrain art is generated here from code; the sprites are the
- * project's own 16 x 16 tile art, coloured and given normals, and a
- * hand-drawn colour player. Nothing is taken from any other game.
+ * All terrain art is generated here from code; the sprites are drawn
+ * by hand for this project (tiles/art/hd_sprites.txt), shaded by
+ * tools/hdsprites.py and given normals here. Nothing is taken from any
+ * other game.
  *
  * Copyright (C) 2026; GPL-3.0-or-later, like the Umoria sources.
  */
