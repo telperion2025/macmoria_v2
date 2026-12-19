@@ -1329,7 +1329,9 @@ static int event(SDL_Event *e)
 		present();
 		return n_click;
 	case SDL_WINDOWEVENT:
-		present();
+		/* now, not at the end of the batch: a new size lays the map
+		 * out again before any click after it is placed on it */
+		gx_present();
 		return 0;
 	}
 	return 0;
