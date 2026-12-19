@@ -48,7 +48,12 @@ static int zoom_out;		/* scale steps below the largest that fits */
 static int fixed_w = 24, fixed_h = 19;	/* the squares MACMORIA_MAP asked for */
 
 static unsigned char mapt[GX_MAPH_MAX][GX_MAPW_MAX];
-static unsigned char mapf[GX_MAPH_MAX][GX_MAPW_MAX];	/* HD_ flags */
+/* the HD map: the squares of the map and round it (hd_margins) */
+#define HD_ML	16
+#define HD_MT	4
+static unsigned char hdt[GX_MAPH_MAX + 8][GX_MAPW_MAX + 2 * HD_ML];
+static unsigned char hdf[GX_MAPH_MAX + 8][GX_MAPW_MAX + 2 * HD_ML];
+static int hover_x = -1, hover_y = -1;
 static int lm_w;		/* the level map's width; 0: not showing */
 static struct hd_view hdv;
 
@@ -175,7 +180,8 @@ static int set_map(int mw, int mh)
 	gx_maph = mh;
 	laid_tile = gx_tilepx;
 	memset(mapt, 0, sizeof mapt);
-	memset(mapf, 0, sizeof mapf);
+	memset(hdt, 0, sizeof hdt);
+	memset(hdf, 0, sizeof hdf);
 	if (ren == NULL)
 		return 0;
 	if (tex)
@@ -331,10 +337,27 @@ void gx_tile(int x, int y, int t)
 		mapt[y][x] = (unsigned char)t;
 }
 
-void gx_cell(int x, int y, int flags)
+void gx_hdmargins(int *ml, int *mt, int *mr, int *mb)
 {
-	if (x >= 0 && y >= 0 && x < GX_MAPW && y < GX_MAPH)
-		mapf[y][x] = (unsigned char)flags;
+	hd_margins(GX_MAPW, GX_MAPH, ml, mt, mr, mb);
+	if (*ml > HD_ML) *ml = HD_ML;
+	if (*mr > HD_ML) *mr = HD_ML;
+	if (*mt > HD_MT) *mt = HD_MT;
+	if (*mb > HD_MT) *mb = HD_MT;
+}
+
+/* square x, y of the map (x from -ml, y from -mt) for the HD look */
+void gx_hdcell(int x, int y, int tile, int flags)
+{
+	int ml, mt, mr, mb;
+
+	gx_hdmargins(&ml, &mt, &mr, &mb);
+	x += ml;
+	y += mt;
+	if (x >= 0 && y >= 0 && x < GX_MAPW + ml + mr && y < GX_MAPH + mt + mb) {
+		hdt[y][x] = (unsigned char)tile;
+		hdf[y][x] = (unsigned char)flags;
+	}
 }
 
 void gx_view(const struct hd_view *v)
@@ -346,6 +369,45 @@ void gx_view(const struct hd_view *v)
 static int hd_map(void)
 {
 	return !classic && !pgmode && !lm_w;
+}
+
+/* the map square under canvas pixel px, py; 0 if none */
+int gx_pick(int px, int py, int *tx, int *ty)
+{
+	if (px < 0 || py < 0 || px >= GX_MAP_PX_W || py >= GX_MAP_PX_H)
+		return 0;
+	if (hd_map())
+		return hd_pick(GX_MAPW, GX_MAPH, GX_TILE, px, py, tx, ty);
+	*tx = px / GX_TILE;
+	*ty = py / GX_TILE;
+	return 1;
+}
+
+/* the canvas pixel at the middle of map square tx, ty */
+void gx_cellpos(int tx, int ty, int *px, int *py)
+{
+	if (hd_map()) {
+		hd_cellpos(GX_MAPW, GX_MAPH, GX_TILE, tx, ty, px, py);
+		return;
+	}
+	*px = tx * GX_TILE + GX_TILE / 2;
+	*py = ty * GX_TILE + GX_TILE / 2;
+}
+
+/* mark the square under the mouse (during gui_overlay) */
+void gx_hover(int tx, int ty)
+{
+	int x = tx * GX_TILE, y = ty * GX_TILE;
+
+	if (hd_map()) {
+		hover_x = tx;
+		hover_y = ty;
+		return;
+	}
+	gx_xor(x, y, GX_TILE, 2);
+	gx_xor(x, y + GX_TILE - 2, GX_TILE, 2);
+	gx_xor(x, y + 2, 2, GX_TILE - 4);
+	gx_xor(x + GX_TILE - 2, y + 2, 2, GX_TILE - 4);
 }
 
 #define MARK(x, y) do { if (marking && (x) < GX_MAP_PX_W && \
@@ -847,12 +909,25 @@ static void frame(void)
 			memset(touched[j], 0, GX_MAP_PX_W);
 		marking = 1;
 	}
+	hover_x = hover_y = -1;
 	gui_overlay();
 	marking = 0;
-	if (hd)
-		hd_render(rgba, GX_W, GX_MAPW, GX_MAPH, GX_TILE, &mapt[0][0],
-		    &mapf[0][0], GX_MAPW_MAX, &hdv,
-		    getenv("MACMORIA_SCRIPT") ? 1500 : SDL_GetTicks());
+	if (hd) {
+		struct hd_frame fr;
+
+		memset(&fr, 0, sizeof fr);
+		fr.mapw = GX_MAPW;
+		fr.maph = GX_MAPH;
+		fr.tile = GX_TILE;
+		gx_hdmargins(&fr.ml, &fr.mt, &fr.mr, &fr.mb);
+		fr.tiles = &hdt[0][0];
+		fr.flags = &hdf[0][0];
+		fr.rowlen = GX_MAPW_MAX + 2 * HD_ML;
+		fr.hover_x = hover_x;
+		fr.hover_y = hover_y;
+		fr.ms = getenv("MACMORIA_SCRIPT") ? 1500 : SDL_GetTicks();
+		hd_render(rgba, GX_W, &fr, &hdv);
+	}
 	for (j = 0; j < GX_H; j++)
 		for (i = 0; i < GX_W; i++) {
 			Uint32 *p = &rgba[j * GX_W + i];

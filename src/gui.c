@@ -185,11 +185,8 @@ static int on_map(int px, int py, int *dy, int *dx)
 {
 	int tx, ty;
 
-	if (io_pagemode || px < 0 || py < 0 ||
-	    px >= GX_MAPW * GX_TILE || py >= GX_MAP_PX_H)
+	if (io_pagemode || !gx_pick(px, py, &tx, &ty))
 		return 0;
-	tx = px / GX_TILE;
-	ty = py / GX_TILE;
 	*dy = io_map_oy + ty + panel_row_prt;
 	*dx = io_map_ox + tx + panel_col_prt;
 	return *dy >= 0 && *dy < cur_height && *dx >= 0 && *dx < cur_width;
@@ -993,12 +990,8 @@ void gui_overlay(void)
 	/* the map: the square under the mouse */
 	if (!pm.on && on_map(mouse_x, mouse_y, &my, &mx) &&
 	    (cx == CX_CMD || cx == CX_DIR)) {
-		x = (mouse_x / GX_TILE) * GX_TILE;
-		y = (mouse_y / GX_TILE) * GX_TILE;
-		gx_xor(x, y, GX_TILE, 2);
-		gx_xor(x, y + GX_TILE - 2, GX_TILE, 2);
-		gx_xor(x, y + 2, 2, GX_TILE - 4);
-		gx_xor(x + GX_TILE - 2, y + 2, 2, GX_TILE - 4);
+		gx_pick(mouse_x, mouse_y, &x, &y);
+		gx_hover(x, y);
 	}
 
 	/* the level map: the place under the mouse */
@@ -1459,10 +1452,8 @@ static void script_step(void)
 			fprintf(stderr, "[clickrel] from %d,%d to %d,%d cx=%d\n",
 			    char_row, char_col, char_row + dy, char_col + dx,
 			    context());
-		x = (char_col + dx - panel_col_prt - io_map_ox) *
-		    GX_TILE + GX_TILE / 2;
-		y = (char_row + dy - panel_row_prt - io_map_oy) *
-		    GX_TILE + GX_TILE / 2;
+		gx_cellpos(char_col + dx - panel_col_prt - io_map_ox,
+		    char_row + dy - panel_row_prt - io_map_oy, &x, &y);
 		mouse_x = x; mouse_y = y;
 		e.type = SDL_MOUSEMOTION;
 		e.motion.x = x; e.motion.y = y;
@@ -1502,13 +1493,17 @@ static void script_step(void)
 			e.button.button = SDL_BUTTON_LEFT;
 			event(&e);
 		} else if (by >= 0) {
-			x = (bx - panel_col_prt - io_map_ox) * GX_TILE + GX_TILE / 2;
-			y = (by - panel_row_prt - io_map_oy) * GX_TILE + GX_TILE / 2;
+			x = bx - panel_col_prt - io_map_ox;
+			y = by - panel_row_prt - io_map_oy;
 			/* off screen: head for the edge of the view that way */
-			if (x < GX_TILE / 2) x = GX_TILE / 2;
-			if (y < GX_TILE / 2) y = GX_TILE / 2;
-			if (x > GX_MAPW * GX_TILE - GX_TILE / 2) x = GX_MAPW * GX_TILE - GX_TILE / 2;
-			if (y > GX_MAP_PX_H - GX_TILE / 2) y = GX_MAP_PX_H - GX_TILE / 2;
+			if (x < 0) x = 0;
+			if (y < 0) y = 0;
+			if (x > GX_MAPW - 1) x = GX_MAPW - 1;
+			if (y > GX_MAPH - 1) y = GX_MAPH - 1;
+			gx_cellpos(x, y, &x, &y);
+			if (x < 1) x = 1;
+			if (x > GX_MAP_PX_W - 2) x = GX_MAP_PX_W - 2;
+			if (y > GX_MAP_PX_H - 2) y = GX_MAP_PX_H - 2;
 			{
 				snprintf(line, sizeof line, "click %d %d", x, y);
 				fprintf(stderr, "clickobj %s -> %s cx=%d\n", b, line, context());

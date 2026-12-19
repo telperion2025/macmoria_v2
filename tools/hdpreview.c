@@ -22,6 +22,9 @@ static double now(void)
 #define W 30
 #define H 19
 static unsigned char t[H][W], f[H][W];
+#define EW 48
+#define EH 26
+static unsigned char et[EH][EW], ef[EH][EW];
 
 static void fill(int x0, int y0, int x1, int y1, int tile, int fl)
 {
@@ -33,6 +36,8 @@ static void fill(int x0, int y0, int x1, int y1, int tile, int fl)
 int main(int argc, char **argv)
 {
 	static uint32_t px[H * 64][W * 64];
+	struct hd_frame fr;
+	int ml, mt, mr, mb;
 	struct hd_view v;
 	int tile = argc > 4 ? atoi(argv[4]) : 32, x, y, n, i;
 	unsigned ms = argc > 3 ? (unsigned)atoi(argv[3]) : 1234;
@@ -94,10 +99,33 @@ int main(int argc, char **argv)
 		t[16][14] = T_STAIRS_DOWN;
 	}
 	n = argc > 5 ? atoi(argv[5]) : 1;
-	hd_render(&px[0][0], W * 64, W, H, tile, &t[0][0], &f[0][0], W, &v, ms);
+	hd_margins(W, H, &ml, &mt, &mr, &mb);
+	memset(et, T_UNKNOWN, sizeof et);
+	memset(ef, 0, sizeof ef);
+	for (y = 0; y < H + mt + mb; y++)
+		for (x = 0; x < W + ml + mr; x++) {
+			int sx = x - ml, sy = y - mt;
+			if (sx >= 0 && sy >= 0 && sx < W && sy < H) {
+				et[y][x] = t[sy][sx];
+				ef[y][x] = f[sy][sx];
+			} else if (v.town) {
+				et[y][x] = T_FLOOR;
+				ef[y][x] = HD_PL | HD_FM;
+			}
+		}
+	memset(&fr, 0, sizeof fr);
+	fr.mapw = W; fr.maph = H; fr.tile = tile;
+	fr.ml = ml; fr.mt = mt; fr.mr = mr; fr.mb = mb;
+	fr.tiles = &et[0][0]; fr.flags = &ef[0][0]; fr.rowlen = EW;
+	fr.hover_x = argc > 6 ? atoi(argv[6]) : -1;
+	fr.hover_y = argc > 7 ? atoi(argv[7]) : -1;
+	fr.ms = ms;
+	hd_render(&px[0][0], W * 64, &fr, &v);
 	c0 = now();
-	for (i = 0; i < n; i++)
-		hd_render(&px[0][0], W * 64, W, H, tile, &t[0][0], &f[0][0], W, &v, ms + i * 33);
+	for (i = 0; i < n; i++) {
+		fr.ms = ms + i * 33;
+		hd_render(&px[0][0], W * 64, &fr, &v);
+	}
 	fprintf(stderr, "%.1f ms a frame\n", (now() - c0) / n);
 	o = fopen(argv[1], "wb");
 	fprintf(o, "P6\n%d %d\n255\n", W * tile, H * tile);

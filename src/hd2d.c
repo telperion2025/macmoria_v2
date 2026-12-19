@@ -34,8 +34,9 @@ extern const int mm_ntiles;
 extern const unsigned char mm_tiles[];
 
 #define AP	16		/* art pixels across a square */
-#define MAXW	66
-#define MAXH	22
+#define MAXW	80		/* the map and the squares round it */
+#define MAXH	26
+#define G	32		/* G-buffer pixels across a square */
 
 enum { K_VOID, K_FLOOR, K_TOP, K_FRONT, K_SPRITE };
 /* animated glow, per pixel */
@@ -200,12 +201,29 @@ static void ensure(int w, int h)
 		aob = grow(aob, n);
 		spc = grow(spc, n);
 		anm = grow(anm, n);
+		lbase = grow(lbase, n * 3 * sizeof(float));
+		ltorch = grow(ltorch, n * 3 * sizeof(float));
+	}
+}
+
+/* the output: the map as the camera sees it, and the post buffers */
+static int ow, oh, TO;			/* pixels, and the output's square */
+static float *ho;			/* rgb, linear light */
+
+static void ensure_out(int w, int h)
+{
+	static int cap;
+	size_t n = (size_t)w * h;
+
+	ow = w;
+	oh = h;
+	if ((int)n > cap) {
+		cap = (int)n;
+		ho = grow(ho, n * 3 * sizeof(float));
 		blurA = grow(blurA, n * 3 * sizeof(float));
 		blurB = grow(blurB, n * 3 * sizeof(float));
 		blm1 = grow(blm1, n * 3 * sizeof(float));
 		blm2 = grow(blm2, n * 3 * sizeof(float));
-		lbase = grow(lbase, n * 3 * sizeof(float));
-		ltorch = grow(ltorch, n * 3 * sizeof(float));
 	}
 }
 
@@ -1256,51 +1274,6 @@ static void sprite_origin(int x, int y, int t, int *sx, int *sy)
 	*sy = (y + 1) * T - (t < T_PLAYER ? 3 : 2) * KS - (spr[t].foot + 1) * sp;
 }
 
-static void draw_sprite(int x, int y, int t)
-{
-	struct sprite *s = &spr[t];
-	int i, j, si, sj, sx, sy, sp = sprite_px(t);
-	float footy = y + 0.82f;
-	struct texel a;
-
-	sprite_origin(x, y, t, &sx, &sy);
-	a.s = 0.25f;
-	for (j = 0; j < AP; j++)
-		for (i = 0; i < AP; i++) {
-			float nx, nz, ny;
-			if (!s->a[j][i]) continue;
-			a.r = s->r[j][i] / 255.0f;
-			a.g = s->g[j][i] / 255.0f;
-			a.b = s->b[j][i] / 255.0f;
-			a.er = a.eg = a.eb = 0;
-			a.a = A_NONE;
-			if (s->e[j][i] == 1) {
-				a.er = a.r * 0.5f; a.eg = a.g * 0.5f; a.eb = a.b * 0.5f;
-				a.a = A_TWINKLE;
-			} else if (s->e[j][i] == 5) {
-				a.er = a.r * 1.6f; a.eg = a.g * 1.6f; a.eb = a.b * 1.6f;
-			} else if (s->e[j][i] >= 3 && t == T_PLAYER && !V.light) {
-				continue;	/* no light: an unlit torch */
-			} else if (s->e[j][i] >= 3) {
-				float k = s->e[j][i] == 4 ? 3.2f : 2.4f;
-				a.er = a.r * k; a.eg = a.g * k * 0.8f; a.eb = a.b * k * 0.5f;
-				a.a = A_FLAME;
-			}
-			/* facing the camera, rounded by the pillow normals */
-			nx = s->nx[j][i] / 127.0f;
-			nz = -s->ny[j][i] / 127.0f;
-			ny = 0.75f;
-			for (sj = 0; sj < sp; sj++)
-				for (si = 0; si < sp; si++) {
-					int px = sx + i * sp + si, py = sy + j * sp + sj;
-					float wz = ((float)(sy + (s->foot + 1) * sp) - py) / T;
-
-					gput(px, py, &a, nx, ny, nz + 0.45f, K_SPRITE,
-					    (px + 0.5f) / T, footy, wz, x + 0.5f, y + 0.6f, 1);
-				}
-		}
-}
-
 /* the soft dark patch under a sprite's feet */
 static void contact_shadow(int x, int y, int t)
 {
@@ -1679,9 +1652,6 @@ static void build(void)
 		for (x = 0; x < MW; x++)
 			if (is_sprite(ct[y][x]))
 				contact_shadow(x, y, ct[y][x]);
-		for (x = 0; x < MW; x++)
-			if (is_sprite(ct[y][x]))
-				draw_sprite(x, y, ct[y][x]);
 	}
 	for (x = 0; x < MW; x++)
 		if (blk(x, MH - 1))
@@ -1703,27 +1673,95 @@ static float flicker(float t)
 	    0.03f * sinf(t * 5.1f + 0.4f) + 0.02f * (vnoise(t * 9, 0, 141) - 0.5f);
 }
 
-/* the light that stays put while the map does: everything but the
- * torch's flicker and the glows' animation, which compose() adds */
-static void bake_light(void)
-{
-	float tc[3], fl = 1, tint;
-	float vx = 0, vy = 0.55f, vz = 0.835f;	/* towards the camera */
-	int x, y, f;
+static float tc_unit[3];		/* the flames' colour */
 
-	tint = V.town && !V.night ? 0.25f : 1.0f;
-	tc[0] = 1.0f * 3.4f * fl * tint;
-	tc[1] = 0.58f * 3.4f * fl * tint;
-	tc[2] = 0.26f * 3.4f * fl * tint;
-	for (y = 0; y < bh; y++)
+/* the light falling on one surface point: what stays put (base) and
+ * what flickers with the flames (fire). k is the kind of surface, N its
+ * normal, P where it is, (lx, ly) where to look the light up, A its
+ * linear albedo. */
+static void light_at(int k, const float *N, const float *P, float lx, float ly,
+    const float *A, float ao, float ks, float *base, float *fire_out)
+{
+	const float *tc = tc_unit;
+	const float vx = 0, vy = 0.55f, vz = 0.835f;	/* towards the camera */
+	float a[3], g[3], c[3];
+	float dr = 0, dg = 0, db = 0, sp = 0, sr = 0, sg = 0, sb = 0;
+	int f;
+
+	grid3(amb, lx, ly, a);
+	grid3(glw, lx, ly, g);
+	/* sky light from above, a little bounce from the front */
+	{
+		float hemi = 0.55f + 0.45f * N[2] + 0.12f * N[1];
+		c[0] = (a[0] * hemi + g[0]) * ao;
+		c[1] = (a[1] * hemi + g[1]) * ao;
+		c[2] = (a[2] * hemi + g[2]) * ao;
+	}
+	for (f = 0; f < nfire; f++) {
+		struct fire *F = &fire[f];
+		float Lx = F->x - P[0], Ly = F->y - P[1], Lz = F->z - P[2];
+		float d2 = Lx * Lx + Ly * Ly + Lz * Lz, d = sqrtf(d2);
+		float v, att, ndl, w, sh = 1, pw;
+		if (d >= F->reach) continue;
+		v = grid1(F->vis, lx, ly);
+		if (v <= 0) continue;
+		Lx /= d; Ly /= d; Lz /= d;
+		ndl = N[0] * Lx + N[1] * Ly + N[2] * Lz;
+		if (k == K_SPRITE)
+			ndl = (ndl + 0.45f) / 1.45f;
+		if (ndl <= 0) continue;
+		w = 1 - d / F->reach;
+		att = w * w / (1 + d2 * 0.38f);
+		if (k == K_FLOOR && f == 0 && has_torch)
+			sh = shadow_at(shT, P[0], P[1]);
+		pw = F->power / 3.4f;
+		att *= v * sh * (0.55f + 0.45f * ao) * pw;
+		dr += tc[0] * att * ndl;
+		dg += tc[1] * att * ndl;
+		db += tc[2] * att * ndl;
+		if (ks > 0) {
+			float hx = Lx + vx, hy = Ly + vy, hz = Lz + vz;
+			float hl = 1 / sqrtf(hx * hx + hy * hy + hz * hz);
+			float nh = (N[0] * hx + N[1] * hy + N[2] * hz) * hl;
+			if (nh > 0) {
+				float s2 = nh * nh, s4 = s2 * s2, s8 = s4 * s4;
+				sp += ks * s8 * s8 * s8 * 2.2f * att;
+			}
+		}
+	}
+	if (has_sun) {
+		float ndl = N[0] * sunx + N[1] * suny + N[2] * sunz, sh = 1;
+		if (k == K_SPRITE)
+			ndl = (ndl + 0.45f) / 1.45f;
+		if (ndl > 0) {
+			if (k == K_FLOOR)
+				sh = sun_shadow(P[0], P[1], 0) * shadow_at(shS, P[0], P[1]);
+			sr += sunc[0] * ndl * sh;
+			sg += sunc[1] * ndl * sh;
+			sb += sunc[2] * ndl * sh;
+		}
+	}
+	base[0] = A[0] * (c[0] + sr);
+	base[1] = A[1] * (c[1] + sg);
+	base[2] = A[2] * (c[2] + sb);
+	fire_out[0] = A[0] * dr + sp * tc[0] * 0.5f;
+	fire_out[1] = A[1] * dg + sp * tc[1] * 0.6f;
+	fire_out[2] = A[2] * db + sp * tc[2] * 0.9f;
+}
+
+/* the light that stays put while the map does: everything but the
+ * flames' flicker and the glows' animation, which compose() adds */
+static void bake_rows(int y0, int y1)
+{
+	int x, y;
+
+	for (y = y0; y < y1; y++)
 		for (x = 0; x < bw; x++) {
 			size_t i = (size_t)y * bw + x;
 			float *o = &lbase[3 * i], *ot = &ltorch[3 * i];
-			float N[3], P[3], a[3], g[3], A[3], c[3], ao, ks;
-			float dr = 0, dg = 0, db = 0, sp = 0, sr = 0, sg = 0, sb = 0;
-			int k = knd[i];
+			float N[3], A[3];
 
-			if (k == K_VOID) {
+			if (knd[i] == K_VOID) {
 				o[0] = o[1] = o[2] = 0;
 				ot[0] = ot[1] = ot[2] = 0;
 				continue;
@@ -1731,75 +1769,23 @@ static void bake_light(void)
 			N[0] = nrm[3 * i] / 127.0f;
 			N[1] = nrm[3 * i + 1] / 127.0f;
 			N[2] = nrm[3 * i + 2] / 127.0f;
-			P[0] = wp[3 * i]; P[1] = wp[3 * i + 1]; P[2] = wp[3 * i + 2];
 			A[0] = lin_lut[alb[3 * i]];
 			A[1] = lin_lut[alb[3 * i + 1]];
 			A[2] = lin_lut[alb[3 * i + 2]];
-			ao = aob[i] / 255.0f;
-			ks = spc[i] / 255.0f;
-			grid3(amb, lu[2 * i], lu[2 * i + 1], a);
-			grid3(glw, lu[2 * i], lu[2 * i + 1], g);
-			/* sky light from above, a little bounce from the front */
-			{
-				float hemi = 0.55f + 0.45f * N[2] + 0.12f * N[1];
-				c[0] = (a[0] * hemi + g[0]) * ao;
-				c[1] = (a[1] * hemi + g[1]) * ao;
-				c[2] = (a[2] * hemi + g[2]) * ao;
-			}
-			for (f = 0; f < nfire; f++) {
-				struct fire *F = &fire[f];
-				float Lx = F->x - P[0], Ly = F->y - P[1], Lz = F->z - P[2];
-				float d2 = Lx * Lx + Ly * Ly + Lz * Lz, d = sqrtf(d2);
-				float v, att, ndl, w, sh = 1, pw;
-				if (d >= F->reach) continue;
-				v = grid1(F->vis, lu[2 * i], lu[2 * i + 1]);
-				if (v <= 0) continue;
-				Lx /= d; Ly /= d; Lz /= d;
-				ndl = N[0] * Lx + N[1] * Ly + N[2] * Lz;
-				if (k == K_SPRITE)
-					ndl = (ndl + 0.45f) / 1.45f;
-				if (ndl <= 0) continue;
-				w = 1 - d / F->reach;
-				att = w * w / (1 + d2 * 0.38f);
-				if (k == K_FLOOR && f == 0 && has_torch)
-					sh = shadow_at(shT, P[0], P[1]);
-				pw = F->power / 3.4f;
-				att *= v * sh * (0.55f + 0.45f * ao) * pw;
-				dr += tc[0] * att * ndl;
-				dg += tc[1] * att * ndl;
-				db += tc[2] * att * ndl;
-				if (ks > 0) {
-					float hx = Lx + vx, hy = Ly + vy, hz = Lz + vz;
-					float hl = 1 / sqrtf(hx * hx + hy * hy + hz * hz);
-					float nh = (N[0] * hx + N[1] * hy + N[2] * hz) * hl;
-					if (nh > 0) {
-						float s2 = nh * nh, s4 = s2 * s2, s8 = s4 * s4;
-						sp += ks * s8 * s8 * s8 * 2.2f * att;
-					}
-				}
-			}
-			if (has_sun) {
-				float ndl = N[0] * sunx + N[1] * suny + N[2] * sunz, sh = 1;
-				if (k == K_SPRITE)
-					ndl = (ndl + 0.45f) / 1.45f;
-				if (ndl > 0) {
-					if (k == K_FLOOR)
-						sh = sun_shadow(P[0], P[1], 0) *
-						    shadow_at(shS, P[0], P[1]);
-					sr += sunc[0] * ndl * sh;
-					sg += sunc[1] * ndl * sh;
-					sb += sunc[2] * ndl * sh;
-				}
-			}
-			o[0] = A[0] * (c[0] + sr);
-			o[1] = A[1] * (c[1] + sg);
-			o[2] = A[2] * (c[2] + sb);
-			ot[0] = A[0] * dr + sp * tc[0] * 0.5f;
-			ot[1] = A[1] * dg + sp * tc[1] * 0.6f;
-			ot[2] = A[2] * db + sp * tc[2] * 0.9f;
+			light_at(knd[i], N, &wp[3 * i], lu[2 * i], lu[2 * i + 1], A,
+			    aob[i] / 255.0f, spc[i] / 255.0f, o, ot);
 		}
 }
 
+static void bake_light(void)
+{
+	float tint = V.town && !V.night ? 0.25f : 1.0f;
+
+	tc_unit[0] = 1.0f * 3.4f * tint;
+	tc_unit[1] = 0.58f * 3.4f * tint;
+	tc_unit[2] = 0.26f * 3.4f * tint;
+	par_rows(bake_rows, bh);
+}
 
 /* this frame's light: the baked light, the torch's flicker, the glows */
 static float c_t, c_fl;
@@ -1979,7 +1965,8 @@ static void box_blur(float *img, float *tmp, int w, int h, int r)
 
 /* average f x f blocks of src (bw x bh) into dst; optionally keep only
  * what is brighter than thr */
-static void down(const float *src, float *dst, int f, float thr, int *ow, int *oh)
+static void down(const float *src, int bw, int bh, float *dst, int f, float thr,
+    int *ow, int *oh)
 {
 	int w = (bw + f - 1) / f, h = (bh + f - 1) / f, x, y, i, j;
 
@@ -2044,10 +2031,10 @@ static void post_rows(int y0, int y1)
 {
 	uint32_t *out = p_out;
 	int stride = p_stride, w1 = p_w1, h1 = p_h1, w2 = p_w2, h2 = p_h2;
-	int wd = p_wd, hd = p_hd, x, y;
-	float fy = focus_row * T;
-	float sharp = 4.0f * T, ramp = 6.0f * T;
-	float cx = bw * 0.5f, cy = bh * 0.5f;
+	int wd = p_wd, hd = p_hd, x, y, bw = ow;
+	float fy = focus_row;
+	float sharp = 4.0f * TO, ramp = 6.0f * TO;
+	float cx = ow * 0.5f, cy = oh * 0.5f;
 	float vr = 1 / (cx * cx + cy * cy);
 
 	for (y = y0; y < y1; y++) {
@@ -2058,7 +2045,7 @@ static void post_rows(int y0, int y1)
 			size_t i = (size_t)y * bw + x;
 			float c[3], b1[3], b2[3], d[3], r, g, b, l, v;
 
-			c[0] = hdr[3 * i]; c[1] = hdr[3 * i + 1]; c[2] = hdr[3 * i + 2];
+			c[0] = ho[3 * i]; c[1] = ho[3 * i + 1]; c[2] = ho[3 * i + 2];
 			if (f > 0.001f) {
 				sample(blurA, wd, hd, (x + 0.5f) / 2, (y + 0.5f) / 2, d);
 				c[0] = mixf(c[0], d[0], f);
@@ -2104,53 +2091,286 @@ static void post(uint32_t *out, int stride)
 	int w1, h1, w2, h2, wd, hd;
 
 	/* bloom: a tight glow and a wide one */
-	down(hdr, blm1, 4, 0.75f, &w1, &h1);
+	down(ho, ow, oh, blm1, 4, 0.75f, &w1, &h1);
 	box_blur(blm1, blurB, w1, h1, 2);
 	box_blur(blm1, blurB, w1, h1, 2);
-	down(hdr, blm2, 16, 0.6f, &w2, &h2);
+	down(ho, ow, oh, blm2, 16, 0.6f, &w2, &h2);
 	box_blur(blm2, blurB, w2, h2, 2);
 	box_blur(blm2, blurB, w2, h2, 2);
 	/* depth of field: a blurred copy at half size */
-	down(hdr, blurA, 2, 0, &wd, &hd);
-	box_blur(blurA, blurB, wd, hd, (T + 15) / 16 + 1);
-	box_blur(blurA, blurB, wd, hd, (T + 15) / 16 + 1);
+	down(ho, ow, oh, blurA, 2, 0, &wd, &hd);
+	box_blur(blurA, blurB, wd, hd, (TO + 15) / 16 + 1);
+	box_blur(blurA, blurB, wd, hd, (TO + 15) / 16 + 1);
 	p_out = out; p_stride = stride;
 	p_w1 = w1; p_h1 = h1; p_w2 = w2; p_h2 = h2; p_wd = wd; p_hd = hd;
-	par_rows(post_rows, bh);
+	par_rows(post_rows, oh);
 }
 
 /* ---------------------------------------------------------------- */
+/* the camera                                                        */
+/*
+ * The G-buffer is the diorama seen straight on (an oblique view, G
+ * pixels to a square). The camera tilts it: rows near the top of the
+ * view are further away, so smaller, rows near the bottom nearer and
+ * larger, with the middle row at its true size. For a tilted plane the
+ * scale is linear in the screen row: s(v) = 1 + K * (v - 1/2), v from 0
+ * at the top to 1 at the bottom. Integrating 1/s down the screen gives
+ * the source row.
+ */
+#define TILT	0.30f
 
-float hd_focus_row(void)
+struct cam { float wo, ho, sc, ox, oy; };	/* sizes in output px; G->output; origin */
+
+static void cam_for(int mapw, int maph, int tile, int ml, int mt, struct cam *c)
 {
-	return focus_row;
+	c->wo = (float)mapw * tile;
+	c->ho = (float)maph * tile;
+	c->sc = (float)tile / G;
+	c->ox = (float)ml * G;
+	c->oy = (float)mt * G;
 }
 
-void hd_render(uint32_t *out, int stride, int mapw, int maph, int tile,
-    const unsigned char *tiles, const unsigned char *flags, int rowlen,
-    const struct hd_view *v, unsigned ms)
+/* output pixel -> G-buffer pixel */
+static inline void o2s(const struct cam *c, float xo, float yo, float *xs, float *ys)
+{
+	float v = yo / c->ho, sv = 1 + TILT * (v - 0.5f);
+	float ym = c->ho * 0.5f + c->ho / TILT * logf(sv);
+	float xm = c->wo * 0.5f + (xo - c->wo * 0.5f) / sv;
+
+	*xs = xm / c->sc + c->ox;
+	*ys = ym / c->sc + c->oy;
+}
+
+/* G-buffer pixel -> output pixel */
+static inline void s2o(const struct cam *c, float xs, float ys, float *xo, float *yo)
+{
+	float xm = (xs - c->ox) * c->sc, ym = (ys - c->oy) * c->sc;
+	float sv = expf((ym - c->ho * 0.5f) * TILT / c->ho);
+
+	*yo = ((sv - 1) / TILT + 0.5f) * c->ho;
+	*xo = c->wo * 0.5f + (xm - c->wo * 0.5f) * sv;
+}
+
+void hd_margins(int mapw, int maph, int *ml, int *mt, int *mr, int *mb)
+{
+	/* the top row is 1 / (1 - K/2) as wide as the map, and the view
+	 * reaches a little above it; sprites and walls need a square more */
+	int side = (int)ceilf(mapw * (1 / (1 - TILT / 2) - 1) / 2) + 1;
+
+	*ml = *mr = side;
+	*mt = 2;
+	*mb = 1;
+	(void)maph;
+}
+
+int hd_pick(int mapw, int maph, int tile, int px, int py, int *tx, int *ty)
+{
+	struct cam c;
+	float xs, ys;
+
+	if (px < 0 || py < 0 || px >= mapw * tile || py >= maph * tile)
+		return 0;
+	cam_for(mapw, maph, tile, 0, 0, &c);
+	o2s(&c, px + 0.5f, py + 0.5f, &xs, &ys);
+	*tx = (int)floorf(xs / G);
+	*ty = (int)floorf(ys / G);
+	return *tx >= 0 && *ty >= 0 && *tx < mapw && *ty < maph;
+}
+
+void hd_cellpos(int mapw, int maph, int tile, int tx, int ty, int *px, int *py)
+{
+	struct cam c;
+	float xo, yo;
+
+	cam_for(mapw, maph, tile, 0, 0, &c);
+	s2o(&c, (tx + 0.5f) * G, (ty + 0.5f) * G, &xo, &yo);
+	*px = (int)xo;
+	*py = (int)yo;
+}
+
+static struct cam CAM;
+
+/* the camera's picture of the lit G-buffer, into ho; pixel art keeps
+ * its edges ("sharp bilinear") where it is magnified */
+static void warp_rows(int y0, int y1)
+{
+	int x, y;
+
+	for (y = y0; y < y1; y++) {
+		float sv = 1 + TILT * ((y + 0.5f) / CAM.ho - 0.5f);
+		float mag = sv * CAM.sc, sharp = mag > 1 ? mag : 1;
+		for (x = 0; x < ow; x++) {
+			float xs, ys, fx, fy, tx, ty;
+			int ix, iy, ix1, iy1;
+			float *o = &ho[3 * ((size_t)y * ow + x)];
+			const float *a, *b, *c, *d;
+
+			o2s(&CAM, x + 0.5f, y + 0.5f, &xs, &ys);
+			fx = xs - 0.5f;
+			fy = ys - 0.5f;
+			if (fx < 0 || fy < 0 || fx >= bw - 1 || fy >= bh - 1) {
+				o[0] = o[1] = o[2] = 0;
+				continue;
+			}
+			ix = (int)fx; iy = (int)fy;
+			tx = clampf((fx - ix - 0.5f) * sharp + 0.5f, 0, 1);
+			ty = clampf((fy - iy - 0.5f) * sharp + 0.5f, 0, 1);
+			ix1 = ix + 1; iy1 = iy + 1;
+			a = &hdr[3 * ((size_t)iy * bw + ix)];
+			b = &hdr[3 * ((size_t)iy * bw + ix1)];
+			c = &hdr[3 * ((size_t)iy1 * bw + ix)];
+			d = &hdr[3 * ((size_t)iy1 * bw + ix1)];
+			o[0] = mixf(mixf(a[0], b[0], tx), mixf(c[0], d[0], tx), ty);
+			o[1] = mixf(mixf(a[1], b[1], tx), mixf(c[1], d[1], tx), ty);
+			o[2] = mixf(mixf(a[2], b[2], tx), mixf(c[2], d[2], tx), ty);
+		}
+	}
+}
+
+/* ---------------------------------------------------------------- */
+/* sprites, drawn and lit each frame, so they can move               */
+
+static int hovers(int t)
+{
+	return t == T_m_b || t == T_M_F || t == T_m_e || t == T_M_G ||
+	    t == T_M_E || t == T_M_W || t == T_M_B;
+}
+
+static void frame_sprite(int x, int y, int t, float tm, float fl)
+{
+	struct sprite *s = &spr[t];
+	int i, j, si, sj, sx, sy, sp = sprite_px(t);
+	float ph = hf(x + V.wx0, y + V.wy0, 201) * 6.28f;
+	float footy = y + 0.82f;
+
+	sprite_origin(x, y, t, &sx, &sy);
+	if (t >= T_PLAYER) {
+		if (hovers(t))
+			sy -= (int)(4 + 3 * sinf(tm * 2.2f + ph));
+		else if (sinf(tm * 2.4f + ph) > 0.35f)
+			sy -= 1;		/* breathing */
+	} else if (t == T_GOLD || t == T_GEM || t == T_m_coins) {
+		;
+	}
+	for (j = 0; j < AP; j++)
+		for (i = 0; i < AP; i++) {
+			float N[3], P[3], A[3], base[3], fire3[3], E[3] = { 0, 0, 0 };
+			float l, col3[3];
+			int e = s->e[j][i];
+			if (!s->a[j][i]) continue;
+			if (e >= 3 && e <= 4 && t == T_PLAYER && !V.light)
+				continue;	/* no light: an unlit torch */
+			A[0] = lin_lut[s->r[j][i]];
+			A[1] = lin_lut[s->g[j][i]];
+			A[2] = lin_lut[s->b[j][i]];
+			N[0] = s->nx[j][i] / 127.0f;
+			N[1] = 0.75f;
+			N[2] = -s->ny[j][i] / 127.0f + 0.45f;
+			l = 1 / sqrtf(N[0] * N[0] + N[1] * N[1] + N[2] * N[2]);
+			N[0] *= l; N[1] *= l; N[2] *= l;
+			P[0] = (sx + (i + 0.5f) * sp) / T;
+			P[1] = footy;
+			P[2] = (float)((s->foot + 1 - j) * sp) / T;
+			light_at(K_SPRITE, N, P, x + 0.5f, y + 0.6f, A, 1, 0.25f,
+			    base, fire3);
+			if (e == 1) {
+				float tw = sinf(tm * 2.3f + i * 0.7f + j * 1.3f + ph);
+				float m = tw > 0.6f ? 0.5f + (tw - 0.6f) * 6 : 0.5f;
+				E[0] = A[0] * 0.8f * m; E[1] = A[1] * 0.8f * m; E[2] = A[2] * 0.8f * m;
+			} else if (e == 5) {
+				E[0] = A[0] * 2.5f; E[1] = A[1] * 2.5f; E[2] = A[2] * 2.5f;
+			} else if (e >= 3) {
+				float k = (e == 4 ? 5.0f : 3.5f) * fl * fl;
+				E[0] = A[0] * k; E[1] = A[1] * k * 0.8f; E[2] = A[2] * k * 0.5f;
+			}
+			col3[0] = base[0] + fire3[0] * fl + E[0];
+			col3[1] = base[1] + fire3[1] * fl + E[1];
+			col3[2] = base[2] + fire3[2] * fl + E[2];
+			for (sj = 0; sj < sp; sj++)
+				for (si = 0; si < sp; si++) {
+					int px = sx + i * sp + si, py = sy + j * sp + sj;
+					float *o;
+					if (px < 0 || py < 0 || px >= bw || py >= bh) continue;
+					o = &hdr[3 * ((size_t)py * bw + px)];
+					o[0] = col3[0]; o[1] = col3[1]; o[2] = col3[2];
+				}
+		}
+}
+
+static void frame_sprites(float tm)
+{
+	float fl = flicker(tm);
+	int x, y;
+
+	for (y = 0; y < MH; y++)
+		for (x = 0; x < MW; x++)
+			if (is_sprite(ct[y][x]))
+				frame_sprite(x, y, ct[y][x], tm, fl);
+}
+
+/* the square under the mouse: a soft gold outline on the ground */
+static void hover_outline(uint32_t *out, int stride, int hx, int hy, float tm)
+{
+	float cx[4], cy[4], a = 0.55f + 0.25f * sinf(tm * 4);
+	int k, n;
+
+	s2o(&CAM, (hx + 0.06f) * G, (hy + 0.06f) * G, &cx[0], &cy[0]);
+	s2o(&CAM, (hx + 0.94f) * G, (hy + 0.06f) * G, &cx[1], &cy[1]);
+	s2o(&CAM, (hx + 0.94f) * G, (hy + 0.94f) * G, &cx[2], &cy[2]);
+	s2o(&CAM, (hx + 0.06f) * G, (hy + 0.94f) * G, &cx[3], &cy[3]);
+	for (k = 0; k < 4; k++) {
+		float x0 = cx[k], y0 = cy[k], x1 = cx[(k + 1) & 3], y1 = cy[(k + 1) & 3];
+		float len = sqrtf((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
+		int steps = (int)len * 2 + 1;
+		for (n = 0; n <= steps; n++) {
+			float u = (float)n / steps, px = mixf(x0, x1, u), py = mixf(y0, y1, u);
+			int dx, dy;
+			for (dy = -1; dy <= 1; dy++)
+				for (dx = -1; dx <= 1; dx++) {
+					int X = (int)px + dx, Y = (int)py + dy;
+					uint32_t p;
+					float w = (dx == 0 && dy == 0) ? a : a * 0.35f;
+					int r, g, b;
+					if (X < 0 || Y < 0 || X >= ow || Y >= oh) continue;
+					p = out[(size_t)Y * stride + X];
+					r = (int)mixf((float)(p >> 16 & 255), 255, w);
+					g = (int)mixf((float)(p >> 8 & 255), 222, w);
+					b = (int)mixf((float)(p & 255), 150, w);
+					out[(size_t)Y * stride + X] = 0xFF000000u | r << 16 | g << 8 | b;
+				}
+		}
+	}
+}
+
+void hd_render(uint32_t *out, int stride, const struct hd_frame *fr,
+    const struct hd_view *v)
 {
 	static int inited;
-	int x, y;
+	int x, y, ew, eh;
 	uint32_t key;
-	float t = ms / 1000.0f;
+	float t = fr->ms / 1000.0f, fxo, fyo;
 
 	if (!inited) {
 		init_luts();
 		init_sprites();
 		inited = 1;
 	}
-	MW = mapw < MAXW ? mapw : MAXW;
-	MH = maph < MAXH ? maph : MAXH;
-	T = tile;
-	KS = T / AP;
+	ew = fr->ml + fr->mapw + fr->mr;
+	eh = fr->mt + fr->maph + fr->mb;
+	MW = ew < MAXW ? ew : MAXW;
+	MH = eh < MAXH ? eh : MAXH;
+	T = G;
+	KS = G / AP;
+	TO = fr->tile;
 	V = *v;
+	V.wx0 -= fr->ml;
+	V.wy0 -= fr->mt;
 	plx = ply = -1;
 	for (y = 0; y < MH; y++)
 		for (x = 0; x < MW; x++) {
-			int c = tiles[y * rowlen + x];
+			int c = fr->tiles[y * fr->rowlen + x];
 			ct[y][x] = (unsigned char)(c < mm_ntiles ? c : T_UNKNOWN);
-			cf[y][x] = flags[y * rowlen + x];
+			cf[y][x] = fr->flags[y * fr->rowlen + x];
 			if (c == T_PLAYER) { plx = x; ply = y; }
 			chgt[y][x] = 0;
 			if (is_block(ct[y][x]))
@@ -2158,9 +2378,10 @@ void hd_render(uint32_t *out, int stride, int mapw, int maph, int tile,
 		}
 	label_buildings();
 	place_sconces();
-	focus_row = ply >= 0 ? ply + 0.6f : MH * 0.5f;
-	ensure(MW * T, MH * T);
+	ensure(MW * G, MH * G);
 	ensure_art(MW * AP, MH * AP);
+	ensure_out(fr->mapw * fr->tile, fr->maph * fr->tile);
+	cam_for(fr->mapw, fr->maph, fr->tile, fr->ml, fr->mt, &CAM);
 	key = map_key();
 	if (!gb_valid || key != last_key) {
 		build();
@@ -2168,6 +2389,16 @@ void hd_render(uint32_t *out, int stride, int mapw, int maph, int tile,
 		gb_valid = 1;
 	}
 	compose(t);
+	frame_sprites(t);
 	particles(t);
+	par_rows(warp_rows, oh);
+	if (ply >= 0) {
+		s2o(&CAM, (plx + 0.5f) * G, (ply + 0.6f) * G, &fxo, &fyo);
+		focus_row = fyo;
+	} else
+		focus_row = oh * 0.5f;
 	post(out, stride);
+	if (fr->hover_x >= 0 && fr->hover_y >= 0)
+		hover_outline(out, stride, fr->hover_x + fr->ml,
+		    fr->hover_y + fr->mt, t);
 }

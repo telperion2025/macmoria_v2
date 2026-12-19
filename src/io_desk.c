@@ -307,8 +307,29 @@ void io_repaint(void)
 		for (x = 0; x < GX_MAPW; x++) {
 			k = tl[oy + y][ox + x];
 			gx_tile(x, y, k < 0 ? T_UNKNOWN : k);
-			gx_cell(x, y, cellflags(oy + y, ox + x));
 		}
+	/* the HD look sees a little round the map: what Umoria shows there */
+	{
+		int ml, mt, mr, mb, r, c, wy, wx;
+
+		gx_hdmargins(&ml, &mt, &mr, &mb);
+		for (y = -mt; y < GX_MAPH + mb; y++)
+			for (x = -ml; x < GX_MAPW + mr; x++) {
+				r = oy + y;
+				c = ox + x;
+				wy = r + panel_row_prt;
+				wx = c + panel_col_prt;
+				if (r >= MAPROW && r < MAPROW + MAPROWS &&
+				    c >= MAPCOL && c < SCOLS)
+					k = tl[r][c] < 0 ? T_UNKNOWN : tl[r][c];
+				else if (wy >= 0 && wy < cur_height && wx >= 0 &&
+				    wx < cur_width)
+					k = tilefor(loc_symbol(wy, wx), wy, wx);
+				else
+					k = T_UNKNOWN;
+				gx_hdcell(x, y, k, cellflags(r, c));
+			}
+	}
 	{
 		struct hd_view v;
 

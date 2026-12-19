@@ -32,12 +32,30 @@ struct hd_view {
 	int light;		/* the player's light radius (0: none) */
 };
 
-/* draw a mapw x maph map with tile px squares into out (ARGB, stride
- * in pixels). tiles and flags are rows of rowlen bytes. ms is the time
- * in milliseconds, which drives the flicker, the dust and the embers. */
-void hd_render(uint32_t *out, int stride, int mapw, int maph, int tile,
-    const unsigned char *tiles, const unsigned char *flags, int rowlen,
-    const struct hd_view *v, unsigned ms);
+/* one frame: the visible map is mapw x maph squares of tile pixels,
+ * but tiles[] and flags[] hold ml, mt, mr, mb more squares round it,
+ * because the tilted camera sees a little past the map's edges at the
+ * top. Rows are rowlen bytes. */
+struct hd_frame {
+	int mapw, maph, tile;
+	int ml, mt, mr, mb;
+	const unsigned char *tiles, *flags;
+	int rowlen;
+	int hover_x, hover_y;	/* the map square under the mouse, or -1 */
+	unsigned ms;		/* the time: flicker, dust, embers */
+};
+
+/* the squares needed round a mapw x maph map */
+void hd_margins(int mapw, int maph, int *ml, int *mt, int *mr, int *mb);
+
+/* draw the map into out (ARGB, stride in pixels): mapw x tile wide */
+void hd_render(uint32_t *out, int stride, const struct hd_frame *f,
+    const struct hd_view *v);
+
+/* the camera: the map square under pixel px, py of the map (0 if
+ * none), and the pixel at the middle of square tx, ty */
+int hd_pick(int mapw, int maph, int tile, int px, int py, int *tx, int *ty);
+void hd_cellpos(int mapw, int maph, int tile, int tx, int ty, int *px, int *py);
 
 /* the colour sprites (hd_sprites.c, made by tools/hdsprites.py) */
 struct hd_palette { char c; unsigned char r, g, b, glow; };
@@ -45,8 +63,5 @@ struct hd_art { int tile; const char *rows[16]; };
 extern const struct hd_palette hd_palette[];
 extern const struct hd_art hd_art[];
 
-/* the screen row (in squares, may be fractional) the view is focused
- * on, after hd_render: the player's, else the middle */
-float hd_focus_row(void);
 
 #endif

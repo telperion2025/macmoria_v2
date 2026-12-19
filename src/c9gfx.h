@@ -105,7 +105,11 @@ int gx_lm_rect(int y, int x, int *px, int *py);	/* -> its square's size */
 /* the HD-2D look (hd2d.h): what is known about each map square, and
  * where the map is in the level; F8 switches to the classic screen */
 struct hd_view;
-void gx_cell(int x, int y, int flags);
+void gx_hdmargins(int *ml, int *mt, int *mr, int *mb);
+void gx_hdcell(int x, int y, int tile, int flags);	/* x from -ml */
+int gx_pick(int px, int py, int *tx, int *ty);	/* canvas -> map square */
+void gx_cellpos(int tx, int ty, int *px, int *py);	/* its middle */
+void gx_hover(int tx, int ty);		/* the square under the mouse */
 void gx_view(const struct hd_view *v);
 void gx_look(void);
 int gx_animating(void);
