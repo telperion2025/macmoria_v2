@@ -27,6 +27,8 @@
 #include <stdlib.h>
 #include <SDL.h>
 #include "c9gfx.h"
+#include "hd2d.h"
+#include "tiles.h"
 
 extern const int mm_ntiles;
 extern const unsigned char mm_tiles[];
@@ -46,6 +48,20 @@ static int zoom_out;		/* scale steps below the largest that fits */
 static int fixed_w = 24, fixed_h = 19;	/* the squares MACMORIA_MAP asked for */
 
 static unsigned char mapt[GX_MAPH_MAX][GX_MAPW_MAX];
+/* the HD map: the squares of the map and round it (hd_margins) */
+#define HD_ML	16
+#define HD_MT	4
+static unsigned char hdt[GX_MAPH_MAX + 8][GX_MAPW_MAX + 2 * HD_ML];
+static unsigned char hdf[GX_MAPH_MAX + 8][GX_MAPW_MAX + 2 * HD_ML];
+static int hover_x = -1, hover_y = -1;
+static int lm_w;		/* the level map's width; 0: not showing */
+static struct hd_view hdv;
+
+/* the look: the HD-2D diorama, or the C900's 1-bit screen */
+static int classic;
+/* while the overlay draws over the HD map: which pixels it touched */
+static unsigned char touched[GX_H_MAX][GX_W_MAX];
+static int marking;
 static char ptext[GX_PROWS][GX_PCOLS];
 static char mtext[GX_MROWS][GX_MCOLS];
 static char pgtext[GX_PGROWS][GX_PGCOLS];
@@ -58,8 +74,9 @@ static const struct { const char *name; Uint32 ink; } tints[] = {
 };
 #define NTINTS	(int)(sizeof tints / sizeof tints[0])
 static int tint;
-#define INK	(tints[tint].ink)
-#define PAPER	0xFF000000u
+#define INK	(classic ? tints[tint].ink : 0xFFEFE6D0u)
+#define PAPER	(classic ? 0xFF000000u : 0xFF12151Fu)
+#define RULE	0xFFB8955Au	/* gold rules between the parts, HD look */
 
 /* ---------------------------------------------------------------- */
 /* settings kept between games: the phosphor, the tile size and zoom */
@@ -84,6 +101,8 @@ static void load_settings(void)
 			gx_tilepx = atoi(v);
 		if (!strcmp(k, "zoomout") && atoi(v) >= 0 && atoi(v) < 8)
 			zoom_out = atoi(v);
+		if (!strcmp(k, "look"))
+			classic = !strcmp(v, "classic");
 	}
 	fclose(f);
 }
@@ -94,12 +113,34 @@ static void save_settings(void)
 
 	if (f == NULL)
 		return;
-	fprintf(f, "tint %s\ntile %d\nzoomout %d\n", tints[tint].name,
-	    gx_tilepx, zoom_out);
+	fprintf(f, "tint %s\ntile %d\nzoomout %d\nlook %s\n", tints[tint].name,
+	    gx_tilepx, zoom_out, classic ? "classic" : "hd");
 	fclose(f);
 	if (getenv("MACMORIA_TRACE"))
-		fprintf(stderr, "[settings] tint %s, tile %d, zoom out %d\n",
-		    tints[tint].name, gx_tilepx, zoom_out);
+		fprintf(stderr, "[settings] tint %s, tile %d, zoom out %d, look %s\n",
+		    tints[tint].name, gx_tilepx, zoom_out, classic ? "classic" : "hd");
+}
+
+/* switch between the HD-2D look and the classic C900 screen */
+void gx_look(void)
+{
+	classic = !classic;
+	save_settings();
+	gx_present();
+}
+
+/* is the picture moving (flicker, dust), so worth drawing again? Not
+ * while the player is in another app: the window may be hidden behind
+ * it, and drawing the HD look costs a laptop's battery */
+int gx_animating(void)
+{
+	Uint32 f;
+
+	if (classic || win == NULL)
+		return 0;
+	f = SDL_GetWindowFlags(win);
+	return !(f & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) &&
+	    (f & SDL_WINDOW_INPUT_FOCUS);
 }
 
 void gx_tint(void)
@@ -142,6 +183,8 @@ static int set_map(int mw, int mh)
 	gx_maph = mh;
 	laid_tile = gx_tilepx;
 	memset(mapt, 0, sizeof mapt);
+	memset(hdt, 0, sizeof hdt);
+	memset(hdf, 0, sizeof hdf);
 	if (ren == NULL)
 		return 0;
 	if (tex)
@@ -297,6 +340,82 @@ void gx_tile(int x, int y, int t)
 		mapt[y][x] = (unsigned char)t;
 }
 
+void gx_hdmargins(int *ml, int *mt, int *mr, int *mb)
+{
+	hd_margins(GX_MAPW, GX_MAPH, ml, mt, mr, mb);
+	if (*ml > HD_ML) *ml = HD_ML;
+	if (*mr > HD_ML) *mr = HD_ML;
+	if (*mt > HD_MT) *mt = HD_MT;
+	if (*mb > HD_MT) *mb = HD_MT;
+}
+
+/* square x, y of the map (x from -ml, y from -mt) for the HD look */
+void gx_hdcell(int x, int y, int tile, int flags)
+{
+	int ml, mt, mr, mb;
+
+	gx_hdmargins(&ml, &mt, &mr, &mb);
+	x += ml;
+	y += mt;
+	if (x >= 0 && y >= 0 && x < GX_MAPW + ml + mr && y < GX_MAPH + mt + mb) {
+		hdt[y][x] = (unsigned char)tile;
+		hdf[y][x] = (unsigned char)flags;
+	}
+}
+
+void gx_view(const struct hd_view *v)
+{
+	hdv = *v;
+}
+
+/* is the HD map showing (not a text page, the level map or the C900) */
+static int hd_map(void)
+{
+	return !classic && !pgmode && !lm_w;
+}
+
+/* the map square under canvas pixel px, py; 0 if none */
+int gx_pick(int px, int py, int *tx, int *ty)
+{
+	if (px < 0 || py < 0 || px >= GX_MAP_PX_W || py >= GX_MAP_PX_H)
+		return 0;
+	if (hd_map())
+		return hd_pick(GX_MAPW, GX_MAPH, GX_TILE, px, py, tx, ty);
+	*tx = px / GX_TILE;
+	*ty = py / GX_TILE;
+	return 1;
+}
+
+/* the canvas pixel at the middle of map square tx, ty */
+void gx_cellpos(int tx, int ty, int *px, int *py)
+{
+	if (hd_map()) {
+		hd_cellpos(GX_MAPW, GX_MAPH, GX_TILE, tx, ty, px, py);
+		return;
+	}
+	*px = tx * GX_TILE + GX_TILE / 2;
+	*py = ty * GX_TILE + GX_TILE / 2;
+}
+
+/* mark the square under the mouse (during gui_overlay) */
+void gx_hover(int tx, int ty)
+{
+	int x = tx * GX_TILE, y = ty * GX_TILE;
+
+	if (hd_map()) {
+		hover_x = tx;
+		hover_y = ty;
+		return;
+	}
+	gx_xor(x, y, GX_TILE, 2);
+	gx_xor(x, y + GX_TILE - 2, GX_TILE, 2);
+	gx_xor(x, y + 2, 2, GX_TILE - 4);
+	gx_xor(x + GX_TILE - 2, y + 2, 2, GX_TILE - 4);
+}
+
+#define MARK(x, y) do { if (marking && (x) < GX_MAP_PX_W && \
+	(y) < GX_MAP_PX_H) touched[y][x] = 1; } while (0)
+
 static void puttext(char *line, int cols, int col, const char *s)
 {
 	while (*s && col < cols)
@@ -348,8 +467,10 @@ void gx_fill(int x, int y, int w, int h, int v)
 	for (j = y; j < y + h; j++)
 		if (j >= 0 && j < GX_H)
 			for (i = x; i < x + w; i++)
-				if (i >= 0 && i < GX_W)
+				if (i >= 0 && i < GX_W) {
 					fb[j][i] = (unsigned char)v;
+					MARK(i, j);
+				}
 }
 
 void gx_xor(int x, int y, int w, int h)
@@ -359,16 +480,19 @@ void gx_xor(int x, int y, int w, int h)
 	for (j = y; j < y + h; j++)
 		if (j >= 0 && j < GX_H)
 			for (i = x; i < x + w; i++)
-				if (i >= 0 && i < GX_W)
+				if (i >= 0 && i < GX_W) {
 					fb[j][i] ^= 1;
+					MARK(i, j);
+				}
 }
 
+/* frames are drawn in the rules' colour (gold in the HD look) */
 void gx_frame(int x, int y, int w, int h)
 {
-	gx_fill(x, y, w, 1, 1);
-	gx_fill(x, y + h - 1, w, 1, 1);
-	gx_fill(x, y, 1, h, 1);
-	gx_fill(x + w - 1, y, 1, h, 1);
+	gx_fill(x, y, w, 1, 2);
+	gx_fill(x, y + h - 1, w, 1, 2);
+	gx_fill(x, y, 1, h, 2);
+	gx_fill(x + w - 1, y, 1, h, 2);
 }
 
 static void glyph(int x, int y, int ch)
@@ -384,8 +508,10 @@ static void glyph(int x, int y, int ch)
 		if (y + gy < 0 || y + gy >= GX_H)
 			continue;
 		for (b = 0; b < 8; b++)
-			if (x + b >= 0 && x + b < GX_W)
+			if (x + b >= 0 && x + b < GX_W) {
 				fb[y + gy][x + b] = (v >> (7 - b)) & 1;
+				MARK(x + b, y + gy);
+			}
 	}
 }
 
@@ -403,11 +529,11 @@ static void textrow(int x, int y, const char *t, int n)
 		glyph(x + 8 * i, y, (unsigned char)t[i]);
 }
 
-static void tile(int tx, int ty, int t)
+/* tile art t at canvas pixel x0, y0, each art pixel k x k */
+static void art(int x0, int y0, int t, int k)
 {
 	const unsigned char *a;
-	int row, bit, v, i, j, k = GX_TILE / 16;	/* 2x on the C900 */
-	int x0 = tx * GX_TILE, y0 = ty * GX_TILE;
+	int row, bit, v, i, j;
 
 	if ((t & 0x7F) >= mm_ntiles)
 		t = 0;
@@ -420,9 +546,327 @@ static void tile(int tx, int ty, int t)
 
 			for (j = 0; j < k; j++)
 				for (i = 0; i < k; i++)
-					fb[y + j][x + i] = p;
+					if (y + j < GX_H && x + i < GX_W)
+						fb[y + j][x + i] = p;
 		}
 	}
+}
+
+static void tile(int tx, int ty, int t)
+{
+	art(tx * GX_TILE, ty * GX_TILE, t, GX_TILE / 16);	/* 2x on the C900 */
+}
+
+/* ---------------------------------------------------------------- */
+/* the M map: the whole level, one square per cell                   */
+
+static unsigned char lmt[GX_LM_H][GX_LM_W];
+static int lm_h;			/* the level's size */
+static char lm_title[96];
+static int lm_s, lm_x0, lm_y0;		/* square size, top left */
+#define LM_TOP		40		/* the title above the map */
+#define LM_BOTTOM	40		/* the key to the symbols under it */
+
+void gx_levelmap(int w, int h, const char *title)
+{
+	lm_w = clamp(w, 0, GX_LM_W);
+	lm_h = clamp(h, 0, GX_LM_H);
+	if (lm_w == 0 || lm_h == 0) {
+		lm_w = lm_h = 0;
+		return;
+	}
+	memset(lmt, T_UNKNOWN, sizeof lmt);
+	snprintf(lm_title, sizeof lm_title, "%s", title ? title : "");
+}
+
+void gx_lmcell(int y, int x, int t)
+{
+	if (y >= 0 && x >= 0 && y < GX_LM_H && x < GX_LM_W)
+		lmt[y][x] = (unsigned char)t;
+}
+
+/* the part of the level to show: what is known of it, and a little
+ * round it, so one explored room isn't a speck on a big black map */
+static int lm_cx, lm_cy, lm_cw, lm_ch;
+#define LM_MARGIN	3
+#define LM_MINW		24	/* no closer in than this many squares */
+#define LM_MINH		12
+
+static void lm_crop(void)
+{
+	int y, x, y0 = lm_h, y1 = -1, x0 = lm_w, x1 = -1, d;
+
+	for (y = 0; y < lm_h; y++)
+		for (x = 0; x < lm_w; x++)
+			if (lmt[y][x] != T_UNKNOWN) {
+				if (y < y0) y0 = y;
+				if (y > y1) y1 = y;
+				if (x < x0) x0 = x;
+				if (x > x1) x1 = x;
+			}
+	if (y1 < 0) {
+		y0 = x0 = 0;
+		y1 = lm_h - 1;
+		x1 = lm_w - 1;
+	}
+	y0 -= LM_MARGIN; y1 += LM_MARGIN;
+	x0 -= LM_MARGIN; x1 += LM_MARGIN;
+	if ((d = LM_MINW - (x1 - x0 + 1)) > 0) {
+		x0 -= d / 2;
+		x1 += d - d / 2;
+	}
+	if ((d = LM_MINH - (y1 - y0 + 1)) > 0) {
+		y0 -= d / 2;
+		y1 += d - d / 2;
+	}
+	/* slide back inside the level */
+	if (x0 < 0) { x1 -= x0; x0 = 0; }
+	if (y0 < 0) { y1 -= y0; y0 = 0; }
+	if (x1 >= lm_w) { x0 -= x1 - lm_w + 1; x1 = lm_w - 1; }
+	if (y1 >= lm_h) { y0 -= y1 - lm_h + 1; y1 = lm_h - 1; }
+	lm_cx = x0 < 0 ? 0 : x0;
+	lm_cy = y0 < 0 ? 0 : y0;
+	lm_cw = x1 - lm_cx + 1;
+	lm_ch = y1 - lm_cy + 1;
+}
+
+/* the size and place of the squares for the canvas as it is now: as
+ * big as fit, and whole multiples of the art from 16 pixels up */
+static void lm_layout(void)
+{
+	int s;
+
+	lm_crop();
+	s = (GX_W - 16) / lm_cw;
+	if ((GX_C900_H - LM_TOP - LM_BOTTOM) / lm_ch < s)
+		s = (GX_C900_H - LM_TOP - LM_BOTTOM) / lm_ch;
+	if (s >= 16)
+		s = s / 16 * 16;
+	if (s > 64)
+		s = 64;
+	if (s < 2)
+		s = 2;
+	lm_s = s;
+	lm_x0 = (GX_W - s * lm_cw) / 2 - lm_cx * s;
+	lm_y0 = LM_TOP + (GX_C900_H - LM_TOP - LM_BOTTOM - s * lm_ch) / 2 -
+	    lm_cy * s;
+}
+
+int gx_lm_cell(int px, int py, int *y, int *x)
+{
+	if (lm_w == 0)
+		return 0;
+	lm_layout();
+	if (px < lm_x0 + lm_cx * lm_s || py < lm_y0 + lm_cy * lm_s)
+		return 0;
+	*x = (px - lm_x0) / lm_s;
+	*y = (py - lm_y0) / lm_s;
+	return *x < lm_cx + lm_cw && *y < lm_cy + lm_ch;
+}
+
+int gx_lm_rect(int y, int x, int *px, int *py)
+{
+	if (lm_w == 0)
+		return 0;
+	lm_layout();
+	*px = lm_x0 + x * lm_s;
+	*py = lm_y0 + y * lm_s;
+	return lm_s;
+}
+
+/* the shop numbers, 3 x 5 */
+static const unsigned char digits[8][5] = {
+	{ 2, 6, 2, 2, 7 }, { 6, 1, 2, 4, 7 }, { 6, 1, 2, 1, 6 },
+	{ 5, 5, 7, 1, 1 }, { 7, 4, 6, 1, 6 }, { 3, 4, 6, 5, 2 },
+	{ 7, 1, 2, 2, 2 }, { 2, 5, 2, 5, 2 },
+};
+
+/* a filled triangle in the s x s square at x, y: point up or down */
+static void triangle(int x, int y, int s, int up)
+{
+	int m = s > 6 ? s / 6 : 0, h = s - 2 * m, r = (s - 1) / 2 - m, j, w;
+
+	for (j = 0; j < h; j++) {
+		w = h > 1 ? (up ? j : h - 1 - j) * r / (h - 1) : 0;
+		gx_fill(x + (s - 1) / 2 - w, y + m + j, 2 * w + 1, 1, 1);
+	}
+}
+
+/* a diamond, outline or filled, of radius r about cx, cy */
+static void diamond(int cx, int cy, int r, int filled)
+{
+	int j, w;
+
+	for (j = -r; j <= r; j++) {
+		w = r - (j < 0 ? -j : j);
+		if (filled)
+			gx_fill(cx - w, cy + j, 2 * w + 1, 1, 1);
+		else {
+			gx_fill(cx - w, cy + j, 1, 1, 1);
+			gx_fill(cx + w, cy + j, 1, 1, 1);
+		}
+	}
+}
+
+/* a filled disc of radius r about cx, cy */
+static void disc(int cx, int cy, int r)
+{
+	int j, w;
+
+	for (j = -r; j <= r; j++) {
+		for (w = r; w > 0 && w * w + j * j > r * r + r; w--)
+			;
+		gx_fill(cx - w, cy + j, 2 * w + 1, 1, 1);
+	}
+}
+
+/* tile t as a symbol in the s x s square at x, y */
+static void symbol(int x, int y, int s, int t)
+{
+	int c = s / 2, r = (s - 1) / 2, d, i, b = s >= 10 ? 2 : 1;
+
+	if (r < 1)
+		r = 1;
+	switch (t) {
+	case T_UNKNOWN:
+		break;
+	case T_GRANITE: case T_PERMANENT: case T_MAGMA: case T_QUARTZ:
+		gx_fill(x, y, s, s, 1);
+		break;
+	case T_VEIN_TREASURE:	/* a wall with something in it */
+		gx_fill(x, y, s, s, 1);
+		if (s >= 5)
+			gx_fill(x + c - s / 6 - 0, y + c - s / 6, s / 3 | 1,
+			    s / 3 | 1, 0);
+		break;
+	case T_FLOOR:		/* lit: a dot */
+		d = s >= 16 ? s / 8 : s >= 8 ? 2 : 1;
+		gx_fill(x + (s - d) / 2, y + (s - d) / 2, d, d, 1);
+		break;
+	case T_FLOOR_DARK:	/* remembered, not lit: a fainter dot */
+		if (s >= 4)
+			gx_fill(x + s / 2, y + s / 2, 1, 1, 1);
+		break;
+	case T_RUBBLE:
+		gx_fill(x + s / 4, y + s / 4, 1, 1, 1);
+		gx_fill(x + 3 * s / 4, y + s / 3, 1, 1, 1);
+		gx_fill(x + s / 3, y + 3 * s / 4, 1, 1, 1);
+		break;
+	case T_DOOR_CLOSED:	/* a box */
+		gx_fill(x, y, s, s, 1);
+		if (s >= 5)
+			gx_fill(x + b, y + b, s - 2 * b, s - 2 * b, 0);
+		if (s >= 7)
+			gx_fill(x + s - 2 * b - 1, y + c, 1, 1, 1);
+		break;
+	case T_DOOR_OPEN: case T_DOOR_BROKEN:	/* the frame, no door */
+		gx_fill(x, y, b, s, 1);
+		gx_fill(x + s - b, y, b, s, 1);
+		break;
+	case T_STAIRS_UP:
+		triangle(x, y, s, 1);
+		break;
+	case T_STAIRS_DOWN:
+		triangle(x, y, s, 0);
+		break;
+	case T_TRAP: case T_RUNE:	/* a cross */
+		for (i = s / 5; i < s - s / 5; i++) {
+			gx_fill(x + i, y + i, 1, 1, 1);
+			gx_fill(x + s - 1 - i, y + i, 1, 1, 1);
+		}
+		break;
+	case T_PLAYER:		/* a solid square in a ring */
+		gx_fill(x, y, s, s, 1);
+		gx_fill(x - 3, y - 3, s + 6, 1, 1);
+		gx_fill(x - 3, y + s + 2, s + 6, 1, 1);
+		gx_fill(x - 3, y - 3, 1, s + 6, 1);
+		gx_fill(x + s + 2, y - 3, 1, s + 6, 1);
+		break;
+	default:
+		if (t >= T_STORE_GENERAL && t <= T_STORE_HOME) {
+			/* a solid block with the shop's number cut out */
+			const unsigned char *g = digits[t - T_STORE_GENERAL];
+			int k = s >= 14 ? 2 : 1, gx, gy;
+
+			gx_fill(x, y, s, s, 1);
+			if (s < 7)
+				break;
+			for (gy = 0; gy < 5; gy++)
+				for (gx = 0; gx < 3; gx++)
+					if ((g[gy] >> (2 - gx)) & 1)
+						gx_fill(x + (s - 3 * k) / 2 + gx * k,
+						    y + (s - 5 * k) / 2 + gy * k,
+						    k, k, 0);
+		} else if (t >= T_m_a && t < T_FLOOR)
+			disc(x + c, y + c, s >= 6 ? (s - 2) / 2 : r);	/* a monster */
+		else if (s >= 5)
+			diamond(x + c, y + c, (s - 2) / 2, 0);	/* an item */
+		else
+			gx_fill(x + c, y + c, 1, 1, 1);
+		break;
+	}
+}
+
+/* the key under the map, for the symbols */
+static void lm_key(int y)
+{
+	static const struct { int t; const char *what; } k[] = {
+		{ T_PLAYER, "you" }, { T_STAIRS_UP, "up" },
+		{ T_STAIRS_DOWN, "down" }, { T_DOOR_CLOSED, "door" },
+		{ T_DOOR_OPEN, "open door" }, { T_m_o, "monster" },
+		{ T_POTION, "item" }, { T_TRAP, "trap" },
+		{ T_GRANITE, "wall" }, { T_FLOOR, "floor" },
+	};
+	int n = (int)(sizeof k / sizeof k[0]), i, w = 0, x, s = 12;
+
+	for (i = 0; i < n; i++)
+		w += s + 8 + 8 * (int)strlen(k[i].what) + 24;
+	x = (GX_W - w) / 2;
+	for (i = 0; i < n; i++) {
+		symbol(x, y + 2, s, k[i].t);
+		x += s + 8;
+		textrow(x, y, k[i].what, (int)strlen(k[i].what));
+		x += 8 * (int)strlen(k[i].what) + 24;
+	}
+}
+
+static void levelmap(void)
+{
+	int y, x, n = (int)strlen(lm_title), s, t;
+
+	lm_layout();
+	s = lm_s;
+	textrow((GX_W - 8 * n) / 2, (LM_TOP - 16) / 2, lm_title, n);
+	gx_frame(lm_x0 + lm_cx * s - 5, lm_y0 + lm_cy * s - 5,
+	    s * lm_cw + 10, s * lm_ch + 10);
+	for (y = lm_cy; y < lm_cy + lm_ch; y++)
+		for (x = lm_cx; x < lm_cx + lm_cw; x++) {
+			t = lmt[y][x];
+			if (t == T_PLAYER)
+				continue;	/* last, over its neighbours */
+			/* plain floor as a dot even beside the art,
+			 * so the walls and what lies about stand out */
+			if (s >= 16 && t != T_FLOOR && t != T_FLOOR_DARK)
+				art(lm_x0 + x * s, lm_y0 + y * s, t, s / 16);
+			else
+				symbol(lm_x0 + x * s, lm_y0 + y * s, s, t);
+		}
+	for (y = lm_cy; y < lm_cy + lm_ch; y++)
+		for (x = lm_cx; x < lm_cx + lm_cw; x++)
+			if (lmt[y][x] == T_PLAYER) {
+				int px = lm_x0 + x * s, py = lm_y0 + y * s;
+
+				if (s >= 16) {
+					art(px, py, T_PLAYER, s / 16);
+					gx_frame(px - 3, py - 3, s + 6, s + 6);
+					gx_frame(px - 4, py - 4, s + 8, s + 8);
+				} else {
+					gx_fill(px - 4, py - 4, s + 8, s + 8, 0);
+					symbol(px, py, s, T_PLAYER);
+				}
+			}
+	if (s < 16)
+		lm_key(GX_C900_H - LM_BOTTOM + (LM_BOTTOM - 16) / 2);
 }
 
 /* the C900 screen, as c9gfx.c's band() draws it */
@@ -432,28 +876,245 @@ static void c900(void)
 
 	for (r = 0; r < GX_H; r++)
 		memset(fb[r], 0, GX_W);
+	if (lm_w) {
+		levelmap();
+		return;
+	}
 	if (pgmode) {
 		for (r = 0; r < GX_PGROWS; r++)
 			textrow(GX_PG_X, GX_PG_Y + r * GX_PG_PITCH,
 			    pgtext[r], GX_PGCOLS);
-	} else {
+	} else if (classic) {
 		for (y = 0; y < GX_MAPH; y++)
 			for (x = 0; x < GX_MAPW; x++)
 				tile(x, y, mapt[y][x]);
 	}
-	gx_fill(GX_MAP_PX_W + 4, 0, 2, GX_MAP_PX_H, 1);	/* panel rule */
+	gx_fill(GX_MAP_PX_W + 4, 0, 2, GX_MAP_PX_H, 2);	/* panel rule */
 	for (r = 0; r < GX_PROWS; r++)
 		if (GX_PANEL_Y + r * GX_ROW_PITCH + 16 <= GX_MAP_PX_H)
 			textrow(GX_PANEL_X, GX_PANEL_Y + r * GX_ROW_PITCH,
 			    ptext[r], GX_PCOLS);
-	gx_fill(0, GX_MAP_PX_H + 4, GX_W, 2, 1);	/* message rule */
+	gx_fill(0, GX_MAP_PX_H + 4, GX_W, 2, 2);	/* message rule */
 	for (r = 0; r < GX_MROWS; r++)
-		textrow(0, GX_MSG_Y + r * GX_ROW_PITCH, mtext[r], GX_MCOLS);
+		textrow(classic ? 0 : 12, GX_MSG_Y + r * GX_ROW_PITCH, mtext[r],
+		    GX_MCOLS);
+}
+
+/* the whole canvas, in rgba[]: the C900 screen and the GUI, with the HD
+ * map under them */
+static void chrome(void);
+
+static void frame(void)
+{
+	int i, j, hd = hd_map();
+	Uint32 ink = INK, paper = PAPER, rule = classic ? INK : RULE;
+
+	c900();
+	if (hd) {
+		for (j = 0; j < GX_MAP_PX_H; j++)
+			memset(touched[j], 0, GX_MAP_PX_W);
+		marking = 1;
+	}
+	hover_x = hover_y = -1;
+	gui_overlay();
+	marking = 0;
+	if (hd) {
+		struct hd_frame fr;
+
+		memset(&fr, 0, sizeof fr);
+		fr.mapw = GX_MAPW;
+		fr.maph = GX_MAPH;
+		fr.tile = GX_TILE;
+		gx_hdmargins(&fr.ml, &fr.mt, &fr.mr, &fr.mb);
+		fr.tiles = &hdt[0][0];
+		fr.flags = &hdf[0][0];
+		fr.rowlen = GX_MAPW_MAX + 2 * HD_ML;
+		fr.hover_x = hover_x;
+		fr.hover_y = hover_y;
+		fr.ms = getenv("MACMORIA_SCRIPT") ? 1500 : SDL_GetTicks();
+		hd_render(rgba, GX_W, &fr, &hdv);
+	}
+	for (j = 0; j < GX_H; j++)
+		for (i = 0; i < GX_W; i++) {
+			Uint32 *p = &rgba[j * GX_W + i];
+			int v = fb[j][i];
+
+			if (hd && i < GX_MAP_PX_W && j < GX_MAP_PX_H) {
+				/* the GUI over the map: its marks on a dimmed map */
+				if (!touched[j][i])
+					continue;
+				if (v)
+					*p = v == 2 ? rule : ink;
+				else	/* a panel: the map dimmed under it */
+					*p = 0xFF000000u + ((*p >> 2) & 0x3F3F3Fu) +
+					    ((paper >> 1) & 0x7F7F7Fu);
+				continue;
+			}
+			if (v == 0 && !classic) {
+				/* a soft vertical gradient behind the text */
+				int k = 10 * j / GX_H;
+				*p = paper + (Uint32)((k << 16) | (k << 8) | (k + k / 2));
+			} else
+				*p = v == 0 ? paper : v == 2 ? rule : ink;
+		}
+	if (!classic && !lm_w && !pgmode)
+		chrome();
+}
+
+/* ---------------------------------------------------------------- */
+/* the HD look's windows: dark glass in a gold frame, text with a
+ * shadow, and bars for hit points and mana                           */
+
+static int st_chp, st_mhp, st_cmana, st_mmana;
+
+void gx_stats(int chp, int mhp, int cmana, int mmana)
+{
+	st_chp = chp; st_mhp = mhp; st_cmana = cmana; st_mmana = mmana;
+}
+
+static Uint32 rgb(int r, int g, int b)
+{
+	r = clamp(r, 0, 255); g = clamp(g, 0, 255); b = clamp(b, 0, 255);
+	return 0xFF000000u | (Uint32)r << 16 | (Uint32)g << 8 | (Uint32)b;
+}
+
+static Uint32 blend(Uint32 p, int r, int g, int b, int a)	/* a: 0..256 */
+{
+	int pr = p >> 16 & 255, pg = p >> 8 & 255, pb = p & 255;
+
+	return rgb(pr + ((r - pr) * a >> 8), pg + ((g - pg) * a >> 8),
+	    pb + ((b - pb) * a >> 8));
+}
+
+struct win { int x0, y0, x1, y1; };
+
+/* the window's glass at pixel i, j: a deep blue, lighter at the top,
+ * with a faint diagonal sheen */
+static Uint32 glass(const struct win *w, int i, int j)
+{
+	int h = w->y1 - w->y0 + 1, k = (j - w->y0) * 256 / (h > 0 ? h : 1);
+	int sheen = ((i - w->x0) + (j - w->y0) * 2) % 320;
+	int r = 30 - k * 16 / 256, g = 36 - k * 20 / 256, b = 62 - k * 30 / 256;
+
+	sheen = sheen < 90 ? (sheen < 45 ? sheen : 90 - sheen) / 9 : 0;
+	return rgb(r + sheen, g + sheen, b + sheen + sheen / 2);
+}
+
+/* is pixel i, j part of window w's frame? 0 no, 1 the bright outer
+ * line, 2 the dark gap, 3 the thin inner line, 4 a corner ornament */
+static int frame_px(const struct win *w, int i, int j)
+{
+	int dx = i - w->x0 < w->x1 - i ? i - w->x0 : w->x1 - i;
+	int dy = j - w->y0 < w->y1 - j ? j - w->y0 : w->y1 - j;
+	int d = dx < dy ? dx : dy;
+
+	/* corner ornaments: a gold lozenge and a bracket */
+	if (dx < 14 && dy < 14) {
+		if (abs(dx - 5) + abs(dy - 5) <= 3)
+			return 4;
+		if ((dx == 3 || dy == 3) && dx < 13 && dy < 13 && d >= 3)
+			return 3;
+	}
+	if (d == 0) return 1;
+	if (d == 1) return 2;
+	if (d == 3) return 3;
+	return 0;
+}
+
+static void hp_bar(int x, int y, int w, int h, int cur, int max, int mana)
+{
+	int i, j, fill;
+
+	if (max <= 0)
+		return;
+	if (cur < 0) cur = 0;
+	if (cur > max) cur = max;
+	fill = (w - 2) * cur / max;
+	for (j = 0; j < h; j++)
+		for (i = 0; i < w; i++) {
+			Uint32 *p = &rgba[(y + j) * GX_W + x + i];
+			int edge = i == 0 || j == 0 || i == w - 1 || j == h - 1;
+			if (edge) {
+				*p = (i == 0 || i == w - 1) && (j == 0 || j == h - 1) ?
+				    rgb(110, 88, 48) : rgb(201, 165, 94);
+			} else if (i - 1 < fill) {
+				/* the fill: a gradient, a bright top line */
+				int t = j * 256 / h, r, g, b;
+				float f = (float)cur / max;
+				if (mana) { r = 70; g = 120; b = 235; }
+				else if (f > 0.5f) { r = 92; g = 200; b = 96; }
+				else if (f > 0.25f) { r = 225; g = 190; b = 70; }
+				else { r = 220; g = 70; b = 60; }
+				r = r * (300 - t) / 256; g = g * (300 - t) / 256; b = b * (300 - t) / 256;
+				if (j == 1) { r += 70; g += 70; b += 70; }
+				*p = rgb(r, g, b);
+			} else
+				*p = rgb(12, 14, 24);
+		}
+}
+
+static void chrome(void)
+{
+	struct win wins[3];
+	int n = 0, i, j, k, r;
+
+	/* the side panel, the messages, and the toolbar */
+	wins[n].x0 = GX_MAP_PX_W + 3; wins[n].y0 = 2;
+	wins[n].x1 = GX_W - 3; wins[n].y1 = GX_MAP_PX_H - 1; n++;
+	wins[n].x0 = 2; wins[n].y0 = GX_MAP_PX_H + 3;
+	wins[n].x1 = GX_W - 3; wins[n].y1 = GX_C900_H - 2; n++;
+	for (j = 0; j < GX_H; j++)
+		for (i = 0; i < GX_W; i++) {
+			Uint32 *p = &rgba[j * GX_W + i];
+			struct win *w = NULL;
+			int v = fb[j][i], f;
+
+			if (i < GX_MAP_PX_W && j < GX_MAP_PX_H)
+				continue;
+			/* the old rules between the parts give way to frames */
+			if (v == 2 && ((i >= GX_MAP_PX_W + 4 && i < GX_MAP_PX_W + 6 &&
+			    j < GX_MAP_PX_H) || (j >= GX_MAP_PX_H + 4 && j < GX_MAP_PX_H + 6)))
+				v = 0;
+			for (k = 0; k < n; k++)
+				if (i >= wins[k].x0 && i <= wins[k].x1 &&
+				    j >= wins[k].y0 && j <= wins[k].y1)
+					w = &wins[k];
+			if (w == NULL) {
+				/* round the windows, and the toolbar's floor */
+				int t = j >= GX_C900_H ? (j - GX_C900_H) * 10 / GX_BAR_H : 0;
+				Uint32 bg = rgb(9 + t, 10 + t, 17 + t);
+				*p = v == 1 ? INK : v == 2 ? RULE : bg;
+				continue;
+			}
+			f = frame_px(w, i, j);
+			if (f == 1 || f == 4) { *p = rgb(217, 184, 106); continue; }
+			if (f == 2) { *p = rgb(20, 18, 22); continue; }
+			if (v == 1) { *p = INK; continue; }
+			if (v == 2) { *p = RULE; continue; }
+			*p = glass(w, i, j);
+			if (f == 3) *p = blend(*p, 150, 122, 70, 200);
+			/* the text's shadow */
+			if (i > 0 && j > 0 && fb[j - 1][i - 1] == 1)
+				*p = blend(*p, 0, 0, 0, 150);
+			else if (j > 1 && fb[j - 2][i] == 1 && fb[j - 1][i] != 1)
+				*p = blend(*p, 0, 0, 0, 60);
+		}
+	/* bars beside hit points and mana */
+	for (r = 0; r < GX_PROWS; r++) {
+		int y = GX_PANEL_Y + r * GX_ROW_PITCH, x = GX_PANEL_X + 8 * 14;
+		int w = GX_W - 16 - x;
+		if (y + 16 > GX_MAP_PX_H || w < 24)
+			continue;
+		if (!strncmp(ptext[r], "CHP ", 4))
+			hp_bar(x, y + 3, w, 10, st_chp, st_mhp, 0);
+		else if (!strncmp(ptext[r], "MANA", 4) && st_mmana > 0)
+			hp_bar(x, y + 3, w, 10, st_cmana, st_mmana, 1);
+	}
 }
 
 void gx_present(void)
 {
-	int i, j, ow, oh;
+	int ow, oh;
 
 	if (ren == NULL)
 		return;
@@ -469,11 +1130,7 @@ void gx_present(void)
 		SDL_SetTextureScaleMode(tex,
 		    fits ? SDL_ScaleModeNearest : SDL_ScaleModeLinear);
 	}
-	c900();
-	gui_overlay();
-	for (j = 0; j < GX_H; j++)
-		for (i = 0; i < GX_W; i++)
-			rgba[j * GX_W + i] = fb[j][i] ? INK : PAPER;
+	frame();
 	SDL_UpdateTexture(tex, NULL, rgba, GX_W * 4);
 	SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
 	SDL_RenderClear(ren);
@@ -494,12 +1151,25 @@ int gx_save(const char *path)
 
 	if (f == NULL)
 		return -1;
-	c900();
-	gui_overlay();
-	fprintf(f, "P5\n%d %d\n255\n", GX_W, GX_H);
-	for (j = 0; j < GX_H; j++)
-		for (i = 0; i < GX_W; i++)
-			fputc(fb[j][i] ? 232 : 0, f);
+	frame();
+	if (strlen(path) > 4 && !strcmp(path + strlen(path) - 4, ".ppm")) {
+		fprintf(f, "P6\n%d %d\n255\n", GX_W, GX_H);
+		for (j = 0; j < GX_H; j++)
+			for (i = 0; i < GX_W; i++) {
+				Uint32 p = rgba[j * GX_W + i];
+				fputc(p >> 16 & 255, f);
+				fputc(p >> 8 & 255, f);
+				fputc(p & 255, f);
+			}
+	} else {
+		fprintf(f, "P5\n%d %d\n255\n", GX_W, GX_H);
+		for (j = 0; j < GX_H; j++)
+			for (i = 0; i < GX_W; i++) {
+				Uint32 p = rgba[j * GX_W + i];
+				fputc(((p >> 16 & 255) * 77 + (p >> 8 & 255) * 150 +
+				    (p & 255) * 29) >> 8, f);
+			}
+	}
 	fclose(f);
 	return 0;
 }

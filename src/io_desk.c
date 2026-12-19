@@ -28,6 +28,7 @@
 #include "c9gfx.h"
 #include "tiles.h"
 #include "gui.h"
+#include "hd2d.h"
 
 
 #define SROWS	24
@@ -200,6 +201,104 @@ int n, w;
 	dst[w] = 0;
 }
 
+/* the town's roads, for the HD-2D look: a road between the two rows
+ * of shops, and a path from each shop's door to it */
+static unsigned char road[MAX_HEIGHT][MAX_WIDTH];
+static int road_w, road_h;
+static long road_turn = -1;
+
+static int open_sq(y, x)
+int y, x;
+{
+	return (y > 0 && x > 0 && y < cur_height - 1 && x < cur_width - 1 &&
+	    cave[y][x].fval < MIN_CLOSED_SPACE);
+}
+
+static void make_roads()
+{
+	static short qy[MAX_HEIGHT * MAX_WIDTH], qx[MAX_HEIGHT * MAX_WIDTH];
+	static short from[MAX_HEIGHT][MAX_WIDTH];
+	int y, x, r0, h, t, d, k;
+	static int dy[4] = { 1, -1, 0, 0 }, dx[4] = { 0, 0, 1, -1 };
+
+	if (road_turn == turn && road_w == cur_width && road_h == cur_height)
+		return;
+	road_turn = turn;
+	road_w = cur_width;
+	road_h = cur_height;
+	memset(road, 0, sizeof road);
+	if (dun_level != 0)
+		return;
+	r0 = cur_height / 2 - 1;
+	for (y = r0; y <= r0 + 1; y++)
+		for (x = 1; x < cur_width - 1; x++)
+			if (open_sq(y, x))
+				road[y][x] = 1;
+	for (y = 1; y < cur_height - 1; y++)
+		for (x = 1; x < cur_width - 1; x++) {
+			register cave_type *c = &cave[y][x];
+			int sy = -1, sx = -1;
+			if (c->tptr == 0 || t_list[c->tptr].tval != TV_STORE_DOOR)
+				continue;
+			road[y][x] = 2;
+			/* the open square outside the door */
+			for (d = 0; d < 4; d++)
+				if (open_sq(y + dy[d], x + dx[d]) &&
+				    cave[y + dy[d]][x + dx[d]].tptr == 0) {
+					sy = y + dy[d]; sx = x + dx[d];
+					break;
+				}
+			if (sy < 0)
+				continue;
+			/* the shortest way from there to the road */
+			memset(from, -1, sizeof from);
+			h = t = 0;
+			qy[t] = sy; qx[t++] = sx;
+			from[sy][sx] = 4;
+			while (h < t) {
+				int cy = qy[h], cx = qx[h++];
+				if (road[cy][cx] == 1) {
+					while (from[cy][cx] != 4) {
+						k = from[cy][cx];
+						road[cy][cx] = 1;
+						cy -= dy[k]; cx -= dx[k];
+					}
+					road[cy][cx] = 1;
+					break;
+				}
+				/* straight on first, so paths run in lines */
+				for (k = 0; k < 4; k++) {
+					int ny = cy + dy[k], nx = cx + dx[k];
+					if (!open_sq(ny, nx) || from[ny][nx] >= 0)
+						continue;
+					from[ny][nx] = k;
+					qy[t] = ny; qx[t++] = nx;
+				}
+			}
+		}
+}
+
+/* what is known about the dungeon square at screen row r, column c,
+ * for the HD-2D look */
+static int cellflags(r, c)
+int r, c;
+{
+	int y = r + panel_row_prt, x = c + panel_col_prt, f;
+	register cave_type *p;
+
+	if (y < 0 || x < 0 || y >= cur_height || x >= cur_width)
+		return (0);
+	p = &cave[y][x];
+	f = HD_IN;
+	if (p->pl) f |= HD_PL;
+	if (p->tl) f |= HD_TL;
+	if (p->fm) f |= HD_FM;
+	if (p->lr) f |= HD_ROOM;
+	if (dun_level == 0 && road[y][x])
+		f |= HD_ROAD;
+	return (f);
+}
+
 /* paint the game screen into c9gfx; gx_flush() then shows it. Also
  * called by gfx_sdl.c when the window's size changes the map view. */
 void io_repaint(void)
@@ -226,7 +325,7 @@ void io_repaint(void)
 		gx_msg(r, 0, buf);
 	}
 
-	page = overlay();
+	page = overlay() || io_mapmode;	/* the M map is a page too */
 	io_pagemode = page;
 	gx_page(page);
 	if (page) {
@@ -288,6 +387,45 @@ void io_repaint(void)
 			k = tl[oy + y][ox + x];
 			gx_tile(x, y, k < 0 ? T_UNKNOWN : k);
 		}
+	/* the HD look sees a little round the map: what Umoria shows there */
+	make_roads();
+	{
+		int ml, mt, mr, mb, r, c, wy, wx;
+
+		gx_hdmargins(&ml, &mt, &mr, &mb);
+		for (y = -mt; y < GX_MAPH + mb; y++)
+			for (x = -ml; x < GX_MAPW + mr; x++) {
+				r = oy + y;
+				c = ox + x;
+				wy = r + panel_row_prt;
+				wx = c + panel_col_prt;
+				if (r >= MAPROW && r < MAPROW + MAPROWS &&
+				    c >= MAPCOL && c < SCOLS)
+					k = tl[r][c] < 0 ? T_UNKNOWN : tl[r][c];
+				else if (wy >= 0 && wy < cur_height && wx >= 0 &&
+				    wx < cur_width)
+					k = tilefor(loc_symbol(wy, wx), wy, wx);
+				else
+					k = T_UNKNOWN;
+				gx_hdcell(x, y, k, cellflags(r, c));
+			}
+	}
+	{
+		struct hd_view v;
+
+		v.town = dun_level == 0;
+		v.depth = dun_level;
+		/* the town is lit by day; at night only the shops are */
+		v.night = v.town && char_row >= 0 && char_row < cur_height &&
+		    !cave[char_row][char_col].pl;
+		v.wx0 = ox + panel_col_prt;
+		v.wy0 = oy + panel_row_prt;
+		v.ww = cur_width;
+		v.wh = cur_height;
+		v.light = player_light ? 2 : 0;
+		gx_view(&v);
+		gx_stats(py.misc.chp, py.misc.mhp, py.misc.cmana, py.misc.mana);
+	}
 }
 
 static void paint()
@@ -676,65 +814,28 @@ void bell()
 	put_qio();
 }
 
-/* the whole level at one third scale, from Umoria's io.c */
-#define RATIO 3
+/* the whole level, one picture per square (Umoria's io.c drew it as
+ * text at one third scale). gfx_sdl.c draws it; gui.c walks to a
+ * square that is clicked. */
 void screen_map()
 {
 	register int i, j;
-	char map[MAX_WIDTH / RATIO + 3];
-	int tmp, row, orow, col;
-	static int pri[128];
-	static int primed;
+	char title[80];
 
-	if (!primed) {
-		pri['<'] = 5;
-		pri['>'] = 5;
-		pri['@'] = 10;
-		pri['#'] = -5;
-		pri['.'] = -10;
-		pri['\''] = -3;
-		pri[' '] = -15;
-		primed = 1;
-	}
 	save_screen();
 	clear_screen();
-	map[0] = '+';
-	for (i = 1; i <= MAX_WIDTH / RATIO; i++)
-		map[i] = '-';
-	map[i++] = '+';
-	map[i] = 0;
-	put_buffer(map, 0, 0);
-	orow = -1;
-	for (i = 0; i < MAX_HEIGHT; i++) {
-		row = i / RATIO;
-		if (row != orow) {
-			if (orow >= 0)
-				put_buffer(map, orow + 1, 0);
-			map[0] = '|';
-			for (j = 1; j <= MAX_WIDTH / RATIO; j++)
-				map[j] = ' ';
-			map[j++] = '|';
-			map[j] = 0;
-			orow = row;
-		}
-		for (j = 0; j < MAX_WIDTH; j++) {
-			col = j / RATIO + 1;
-			tmp = loc_symbol(i, j) & 0x7F;
-			if (pri[map[col] & 0x7F] < pri[tmp])
-				map[col] = tmp;
-		}
-	}
-	if (orow >= 0)
-		put_buffer(map, orow + 1, 0);
-	map[0] = '+';
-	for (i = 1; i <= MAX_WIDTH / RATIO; i++)
-		map[i] = '-';
-	map[i++] = '+';
-	map[i] = 0;
-	put_buffer(map, orow + 2, 0);
-	put_buffer("Hit any key to continue", 23, 23);
+	if (dun_level == 0)
+		strcpy(title, "Map of the town");
+	else
+		sprintf(title, "Map of the dungeon, %d feet down (level %d)",
+		    dun_level * 50, dun_level);
+	gx_levelmap(cur_width, cur_height, title);
+	for (i = 0; i < cur_height; i++)
+		for (j = 0; j < cur_width; j++)
+			gx_lmcell(i, j, tilefor(loc_symbol(i, j), i, j));
 	io_mapmode = 1;		/* gui.c: a click on the map walks there */
 	inkey();
 	io_mapmode = 0;
+	gx_levelmap(0, 0, NULL);
 	restore_screen();
 }

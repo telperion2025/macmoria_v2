@@ -13,7 +13,9 @@
  *              F11, Alt/Option+Enter or Cmd+Ctrl+F; Ctrl/Cmd and plus
  *              make the tiles bigger (48 and 64 pixels), minus smaller
  *              and then shows more map, 0 resets; F9 or Ctrl/Cmd+Shift+T
- *              changes the phosphor (white, green, amber)
+ *              changes the phosphor (white, green, amber); F8 or
+ *              Ctrl/Cmd+Shift+L switches between the HD-2D look and
+ *              the classic C900 screen
  *   map        hover to describe a square; left-click to walk there
  *              (doors are opened on the way, monsters attacked when
  *              adjacent); right-click for a menu of actions; when the
@@ -183,11 +185,8 @@ static int on_map(int px, int py, int *dy, int *dx)
 {
 	int tx, ty;
 
-	if (io_pagemode || px < 0 || py < 0 ||
-	    px >= GX_MAPW * GX_TILE || py >= GX_MAP_PX_H)
+	if (io_pagemode || !gx_pick(px, py, &tx, &ty))
 		return 0;
-	tx = px / GX_TILE;
-	ty = py / GX_TILE;
 	*dy = io_map_oy + ty + panel_row_prt;
 	*dx = io_map_ox + tx + panel_col_prt;
 	return *dy >= 0 && *dy < cur_height && *dx >= 0 && *dx < cur_width;
@@ -474,30 +473,19 @@ static void map_click(int y, int x)
 /* ---------------------------------------------------------------- */
 /* the M map of the whole level                                      */
 /*
- * screen_map() (io_desk.c) draws the level at one third scale as a
- * text page: a border, then one character for each 3 x 3 squares,
- * starting at row 1, column 1. A click on a character picks a square
- * in that block to walk to; the map closes with a key, as usual, and
- * the walk starts when the game is back at its command prompt.
+ * screen_map() (io_desk.c) has gfx_sdl.c draw the whole level, one
+ * square per cell. A click picks a square to walk to; the map closes
+ * with a key, as usual, and the walk starts when the game is back at
+ * its command prompt.
  */
-#define MAP_RATIO 3
-
 static int pend_on, pend_y, pend_x;	/* a walk to start after the map */
 
-/* the page cell under canvas pixel px, py */
+/* the level square under canvas pixel px, py */
 static int lvmap_cell(int px, int py, int *r, int *c)
 {
-	if (!io_mapmode || px < GX_PG_X || py < GX_PG_Y - 2)
-		return 0;
-	*r = (py - GX_PG_Y + 2) / GX_PG_PITCH;
-	*c = (px - GX_PG_X) / 8;
-	return *r >= 1 && *r <= MAX_HEIGHT / MAP_RATIO &&
-	    *c >= 1 && *c <= MAX_WIDTH / MAP_RATIO;
+	return io_mapmode && gx_lm_cell(px, py, r, c);
 }
 
-/* the square to walk to for map cell r, c: stairs or a shop door if
- * the block has one, else the known floor nearest its middle. Returns
- * 1 with y, x set, or 0 (and why in *why) */
 /* find_reach() sets reach[][]: the squares a walk from the player could
  * end on, reached over known ground, the same way path_step() searches
  * (stairs, doors, traps and monsters only as the last square) */
@@ -527,34 +515,42 @@ static void find_reach(void)
 	}
 }
 
+/* the square to walk to for a click on square r, c of the map: that
+ * square if a walk can end there; else, since the squares can be only
+ * a few pixels across, stairs or a shop door next to it, or the nearest
+ * known floor. Returns 1 with y, x set, or 0 (and why in *why) */
 static int lvmap_target(int r, int c, int *ty, int *tx, const char **why)
 {
-	int y0 = (r - 1) * MAP_RATIO, x0 = (c - 1) * MAP_RATIO;
+	int px, py, s = gx_lm_rect(r, c, &px, &py);
+	int k = s >= 8 ? 1 : 2;		/* how far round to look */
 	int y, x, t, d, best = -1, bd = 1 << 30;
 
-	*why = "You don't know of a way into that part of the level.";
+	*why = "You don't know of a way there.";
+	if (r == char_row && c == char_col) {
+		*why = "You are here.";
+		return 0;
+	}
 	find_reach();
-	for (y = y0; y < y0 + MAP_RATIO && y < cur_height; y++)
-		for (x = x0; x < x0 + MAP_RATIO && x < cur_width; x++) {
-			if (y == char_row && x == char_col) {
-				*why = "You are here.";
+	for (y = r - k; y <= r + k; y++)
+		for (x = c - k; x <= c + k; x++) {
+			if (y < 0 || x < 0 || y >= cur_height ||
+			    x >= cur_width || (y == char_row && x == char_col))
 				continue;
-			}
 			if (!passable(y, x))
 				continue;
 			if (!reach[y][x]) {
 				*why = "There is no known way there.";
 				continue;
 			}
+			d = (y - r) * (y - r) + (x - c) * (x - c);
 			t = item_at(y, x);
-			if (t == TV_UP_STAIR || t == TV_DOWN_STAIR ||
+			if (d == 0)
+				d = -2;		/* the square itself */
+			else if (t == TV_UP_STAIR || t == TV_DOWN_STAIR ||
 			    t == TV_STORE_DOOR)
 				d = -1;		/* what the player wants */
 			else if (avoid(y, x))
 				continue;
-			else
-				d = (y - y0 - 1) * (y - y0 - 1) +
-				    (x - x0 - 1) * (x - x0 - 1);
 			if (d < bd) {
 				bd = d;
 				best = y * MAX_WIDTH + x;
@@ -994,18 +990,19 @@ void gui_overlay(void)
 	/* the map: the square under the mouse */
 	if (!pm.on && on_map(mouse_x, mouse_y, &my, &mx) &&
 	    (cx == CX_CMD || cx == CX_DIR)) {
-		x = (mouse_x / GX_TILE) * GX_TILE;
-		y = (mouse_y / GX_TILE) * GX_TILE;
-		gx_xor(x, y, GX_TILE, 2);
-		gx_xor(x, y + GX_TILE - 2, GX_TILE, 2);
-		gx_xor(x, y + 2, 2, GX_TILE - 4);
-		gx_xor(x + GX_TILE - 2, y + 2, 2, GX_TILE - 4);
+		gx_pick(mouse_x, mouse_y, &x, &y);
+		gx_hover(x, y);
 	}
 
 	/* the level map: the place under the mouse */
-	if (cx == CX_PAGE && lvmap_cell(mouse_x, mouse_y, &r, &i))
-		gx_xor(GX_PG_X + 8 * i - 2, GX_PG_Y + r * GX_PG_PITCH - 3,
-		    12, 22);
+	if (cx == CX_PAGE && lvmap_cell(mouse_x, mouse_y, &r, &i)) {
+		int s = gx_lm_rect(r, i, &x, &y), w = s + 6;
+
+		gx_xor(x - 3, y - 3, w, 1);
+		gx_xor(x - 3, y + s + 2, w, 1);
+		gx_xor(x - 3, y - 2, 1, w - 2);
+		gx_xor(x + s + 2, y - 2, 1, w - 2);
+	}
 
 	/* a text page: the choice under the mouse, or picked with the keys */
 	if (cx == CX_PAGE || cx == CX_OTHER) {
@@ -1080,6 +1077,13 @@ static int key(SDL_KeyboardEvent *e)
 	if (k == SDLK_F9 || (k == SDLK_t && (mod & KMOD_SHIFT) &&
 	    (mod & (KMOD_CTRL | KMOD_GUI)))) {
 		gx_tint();
+		eat_text = 1;
+		return 0;
+	}
+	/* the look: HD-2D or the C900's own */
+	if (k == SDLK_F8 || (k == SDLK_l && (mod & KMOD_SHIFT) &&
+	    (mod & (KMOD_CTRL | KMOD_GUI)))) {
+		gx_look();
 		eat_text = 1;
 		return 0;
 	}
@@ -1260,6 +1264,17 @@ static int click(SDL_MouseButtonEvent *e)
 
 static int n_click;
 
+/* while a batch of waiting events is handled, draw once at the end, not
+ * after each one: the HD look takes a while to draw, and the mouse sends
+ * dozens of movements a second */
+static int batching;
+
+static void present(void)
+{
+	if (!batching)
+		gx_present();
+}
+
 /* the mouse wheel: up shows older messages under the message line,
  * down comes back; 0 (a key or click) returns to the newest */
 static void scroll_messages(int dy)
@@ -1274,7 +1289,7 @@ static void scroll_messages(int dy)
 		return;
 	io_msg_back = b;
 	io_repaint();
-	gx_present();
+	present();
 }
 
 /* handle one event; returns 1 if the player gave the game input */
@@ -1297,7 +1312,7 @@ static int event(SDL_Event *e)
 			pm.hot = pm_item(mouse_x, mouse_y);
 		if (info[0] && !tr_on)
 			info[0] = 0;
-		gx_present();
+		present();
 		return 0;
 	case SDL_MOUSEWHEEL:
 		if (e->wheel.y != 0)	/* not sideways or tiny trackpad moves */
@@ -1311,9 +1326,11 @@ static int event(SDL_Event *e)
 				return 1;
 		}
 		n_click = click(&e->button);
-		gx_present();
+		present();
 		return n_click;
 	case SDL_WINDOWEVENT:
+		/* now, not at the end of the batch: a new size lays the map
+		 * out again before any click after it is placed on it */
 		gx_present();
 		return 0;
 	}
@@ -1334,7 +1351,9 @@ static int event(SDL_Event *e)
  *   shot FILE     save the canvas as a PGM picture
  *   clickobj down|up|store|self|item [right]   click the nearest such
  *                 thing (item: one lying on the floor) on the map view
- *                 or, when it is shown, on the M map
+ *                 or, when it is shown, on the M map; stairs and shop
+ *                 doors right next to the player are skipped, since a
+ *                 click steps onto those without a walk
  *   resize W H    the window changes size (the map view follows it)
  *   wheel N       the mouse wheel turns N notches (up is positive)
  *   menu N        click line N (from 0) of the open pop-up menu
@@ -1446,10 +1465,8 @@ static void script_step(void)
 			fprintf(stderr, "[clickrel] from %d,%d to %d,%d cx=%d\n",
 			    char_row, char_col, char_row + dy, char_col + dx,
 			    context());
-		x = (char_col + dx - panel_col_prt - io_map_ox) *
-		    GX_TILE + GX_TILE / 2;
-		y = (char_row + dy - panel_row_prt - io_map_oy) *
-		    GX_TILE + GX_TILE / 2;
+		gx_cellpos(char_col + dx - panel_col_prt - io_map_ox,
+		    char_row + dy - panel_row_prt - io_map_oy, &x, &y);
 		mouse_x = x; mouse_y = y;
 		e.type = SDL_MOUSEMOTION;
 		e.motion.x = x; e.motion.y = y;
@@ -1471,15 +1488,16 @@ static void script_step(void)
 			for (x = 0; x < cur_width; x++) {
 				int dd = (y - char_row) * (y - char_row) +
 				    (x - char_col) * (x - char_col);
-				if (((want == -1 && dd == 0) || (want > 0 &&
+				if (((want == -1 && dd == 0) || (want > 0 && dd > 2 &&
 				    item_at(y, x) == want) || (want == -2 && dd > 0 &&
 				    pickable(item_at(y, x)))) && dd < bd) {
 					bd = dd; by = y; bx = x;
 				}
 			}
 		if (by >= 0 && io_mapmode) {	/* its place on the M map */
-			x = GX_PG_X + 8 * (bx / MAP_RATIO + 1) + 4;
-			y = GX_PG_Y + GX_PG_PITCH * (by / MAP_RATIO + 1) + 8;
+			int sq = gx_lm_rect(by, bx, &x, &y);
+			x += sq / 2;
+			y += sq / 2;
 			snprintf(line, sizeof line, "click %d %d", x, y);
 			fprintf(stderr, "clickobj %s on the map -> %s\n", b, line);
 			mouse_x = x; mouse_y = y;
@@ -1488,13 +1506,17 @@ static void script_step(void)
 			e.button.button = SDL_BUTTON_LEFT;
 			event(&e);
 		} else if (by >= 0) {
-			x = (bx - panel_col_prt - io_map_ox) * GX_TILE + GX_TILE / 2;
-			y = (by - panel_row_prt - io_map_oy) * GX_TILE + GX_TILE / 2;
+			x = bx - panel_col_prt - io_map_ox;
+			y = by - panel_row_prt - io_map_oy;
 			/* off screen: head for the edge of the view that way */
-			if (x < GX_TILE / 2) x = GX_TILE / 2;
-			if (y < GX_TILE / 2) y = GX_TILE / 2;
-			if (x > GX_MAPW * GX_TILE - GX_TILE / 2) x = GX_MAPW * GX_TILE - GX_TILE / 2;
-			if (y > GX_MAP_PX_H - GX_TILE / 2) y = GX_MAP_PX_H - GX_TILE / 2;
+			if (x < 0) x = 0;
+			if (y < 0) y = 0;
+			if (x > GX_MAPW - 1) x = GX_MAPW - 1;
+			if (y > GX_MAPH - 1) y = GX_MAPH - 1;
+			gx_cellpos(x, y, &x, &y);
+			if (x < 1) x = 1;
+			if (x > GX_MAP_PX_W - 2) x = GX_MAP_PX_W - 2;
+			if (y > GX_MAP_PX_H - 2) y = GX_MAP_PX_H - 2;
 			{
 				snprintf(line, sizeof line, "click %d %d", x, y);
 				fprintf(stderr, "clickobj %s -> %s cx=%d\n", b, line, context());
@@ -1570,8 +1592,10 @@ int gui_getkey(void)
 		    c == CX_TEXT || c == CX_PAGE))
 			pend_on = 0;	/* the game is asking something else */
 		if (tr_on && context() == CX_CMD) {
+			batching = 1;	/* the step drawn by the game */
 			while (SDL_PollEvent(&e))
 				event(&e);
+			batching = 0;
 			if (tr_on && !quitting && kq_head == kq_tail)
 				travel_next();
 			continue;
@@ -1581,8 +1605,18 @@ int gui_getkey(void)
 		gx_present();
 		if (scripted())
 			script_step();
-		else if (SDL_WaitEvent(&e))
+		/* the torch flickers and the dust drifts: draw again about
+		 * 30 times a second while waiting */
+		else if (gx_animating() ? SDL_WaitEventTimeout(&e, 33) :
+		    SDL_WaitEvent(&e)) {
+			/* this event and any others waiting, then draw once
+			 * (above); stop at a key, so the game sees it first */
+			batching = 1;
 			event(&e);
+			while (!quitting && kq_head == kq_tail && SDL_PollEvent(&e))
+				event(&e);
+			batching = 0;
+		}
 	}
 }
 
@@ -1595,6 +1629,7 @@ int gui_poll(void)
 
 	if (scripted())
 		return 0;
+	batching = 1;		/* drawn below, at most every 50 ms */
 	while (SDL_PollEvent(&e)) {
 		if (e.type == SDL_KEYDOWN || e.type == SDL_MOUSEBUTTONDOWN ||
 		    e.type == SDL_QUIT) {
@@ -1604,6 +1639,7 @@ int gui_poll(void)
 		} else
 			event(&e);
 	}
+	batching = 0;
 	if (got)
 		clear_queue();
 	/* keep the window live during long rests */

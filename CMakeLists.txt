@@ -10,6 +10,10 @@ project(macmoria VERSION 0.1.0 LANGUAGES C)
 # uses the SDL2 installed on the system. For a self-contained program
 # (the release builds), -DMACMORIA_BUNDLE_SDL=ON downloads SDL2 and links
 # it in statically.
+# the HD-2D renderer draws every frame in software: build optimised
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
 option(MACMORIA_BUNDLE_SDL "Build SDL2 from source and link it statically" OFF)
 
 if(MACMORIA_BUNDLE_SDL)
@@ -27,7 +31,7 @@ endif()
 
 file(GLOB UMORIA_SOURCES ${CMAKE_SOURCE_DIR}/umoria/*.c)
 set(DESKTOP_SOURCES
-  src/io_desk.c src/gui.c src/gfx_sdl.c src/sys.c src/tiledata.c)
+  src/io_desk.c src/gui.c src/gfx_sdl.c src/sys.c src/tiledata.c src/hd2d.c src/hd_sprites.c)
 
 if(APPLE)
   # MacMoria.app: the game, its data files and icon in Contents/Resources
@@ -78,6 +82,17 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 14)
     target_compile_options(macmoria PRIVATE -fpermissive)
   endif()
+endif()
+# hd2d.c is modern C, kept fast; it spreads its work over the cores
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  set_source_files_properties(src/hd2d.c PROPERTIES
+    COMPILE_OPTIONS "-std=gnu99;-O2;-ffast-math")
+endif()
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+target_link_libraries(macmoria PRIVATE Threads::Threads)
+if(NOT WIN32 AND NOT APPLE)
+  target_link_libraries(macmoria PRIVATE m)
 endif()
 if(MACMORIA_BUNDLE_SDL)
   target_link_libraries(macmoria PRIVATE SDL2::SDL2-static)
