@@ -424,6 +424,7 @@ void io_repaint(void)
 		v.wh = cur_height;
 		v.light = player_light ? 2 : 0;
 		gx_view(&v);
+		gx_stats(py.misc.chp, py.misc.mhp, py.misc.cmana, py.misc.mana);
 	}
 }
 

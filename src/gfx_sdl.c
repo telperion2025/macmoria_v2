@@ -893,11 +893,14 @@ static void c900(void)
 			    ptext[r], GX_PCOLS);
 	gx_fill(0, GX_MAP_PX_H + 4, GX_W, 2, 2);	/* message rule */
 	for (r = 0; r < GX_MROWS; r++)
-		textrow(0, GX_MSG_Y + r * GX_ROW_PITCH, mtext[r], GX_MCOLS);
+		textrow(classic ? 0 : 12, GX_MSG_Y + r * GX_ROW_PITCH, mtext[r],
+		    GX_MCOLS);
 }
 
 /* the whole canvas, in rgba[]: the C900 screen and the GUI, with the HD
  * map under them */
+static void chrome(void);
+
 static void frame(void)
 {
 	int i, j, hd = hd_map();
@@ -951,6 +954,159 @@ static void frame(void)
 			} else
 				*p = v == 0 ? paper : v == 2 ? rule : ink;
 		}
+	if (!classic && !lm_w && !pgmode)
+		chrome();
+}
+
+/* ---------------------------------------------------------------- */
+/* the HD look's windows: dark glass in a gold frame, text with a
+ * shadow, and bars for hit points and mana                           */
+
+static int st_chp, st_mhp, st_cmana, st_mmana;
+
+void gx_stats(int chp, int mhp, int cmana, int mmana)
+{
+	st_chp = chp; st_mhp = mhp; st_cmana = cmana; st_mmana = mmana;
+}
+
+static Uint32 rgb(int r, int g, int b)
+{
+	r = clamp(r, 0, 255); g = clamp(g, 0, 255); b = clamp(b, 0, 255);
+	return 0xFF000000u | (Uint32)r << 16 | (Uint32)g << 8 | (Uint32)b;
+}
+
+static Uint32 blend(Uint32 p, int r, int g, int b, int a)	/* a: 0..256 */
+{
+	int pr = p >> 16 & 255, pg = p >> 8 & 255, pb = p & 255;
+
+	return rgb(pr + ((r - pr) * a >> 8), pg + ((g - pg) * a >> 8),
+	    pb + ((b - pb) * a >> 8));
+}
+
+struct win { int x0, y0, x1, y1; };
+
+/* the window's glass at pixel i, j: a deep blue, lighter at the top,
+ * with a faint diagonal sheen */
+static Uint32 glass(const struct win *w, int i, int j)
+{
+	int h = w->y1 - w->y0 + 1, k = (j - w->y0) * 256 / (h > 0 ? h : 1);
+	int sheen = ((i - w->x0) + (j - w->y0) * 2) % 320;
+	int r = 30 - k * 16 / 256, g = 36 - k * 20 / 256, b = 62 - k * 30 / 256;
+
+	sheen = sheen < 90 ? (sheen < 45 ? sheen : 90 - sheen) / 9 : 0;
+	return rgb(r + sheen, g + sheen, b + sheen + sheen / 2);
+}
+
+/* is pixel i, j part of window w's frame? 0 no, 1 the bright outer
+ * line, 2 the dark gap, 3 the thin inner line, 4 a corner ornament */
+static int frame_px(const struct win *w, int i, int j)
+{
+	int dx = i - w->x0 < w->x1 - i ? i - w->x0 : w->x1 - i;
+	int dy = j - w->y0 < w->y1 - j ? j - w->y0 : w->y1 - j;
+	int d = dx < dy ? dx : dy;
+
+	/* corner ornaments: a gold lozenge and a bracket */
+	if (dx < 14 && dy < 14) {
+		if (abs(dx - 5) + abs(dy - 5) <= 3)
+			return 4;
+		if ((dx == 3 || dy == 3) && dx < 13 && dy < 13 && d >= 3)
+			return 3;
+	}
+	if (d == 0) return 1;
+	if (d == 1) return 2;
+	if (d == 3) return 3;
+	return 0;
+}
+
+static void hp_bar(int x, int y, int w, int h, int cur, int max, int mana)
+{
+	int i, j, fill;
+
+	if (max <= 0)
+		return;
+	if (cur < 0) cur = 0;
+	if (cur > max) cur = max;
+	fill = (w - 2) * cur / max;
+	for (j = 0; j < h; j++)
+		for (i = 0; i < w; i++) {
+			Uint32 *p = &rgba[(y + j) * GX_W + x + i];
+			int edge = i == 0 || j == 0 || i == w - 1 || j == h - 1;
+			if (edge) {
+				*p = (i == 0 || i == w - 1) && (j == 0 || j == h - 1) ?
+				    rgb(110, 88, 48) : rgb(201, 165, 94);
+			} else if (i - 1 < fill) {
+				/* the fill: a gradient, a bright top line */
+				int t = j * 256 / h, r, g, b;
+				float f = (float)cur / max;
+				if (mana) { r = 70; g = 120; b = 235; }
+				else if (f > 0.5f) { r = 92; g = 200; b = 96; }
+				else if (f > 0.25f) { r = 225; g = 190; b = 70; }
+				else { r = 220; g = 70; b = 60; }
+				r = r * (300 - t) / 256; g = g * (300 - t) / 256; b = b * (300 - t) / 256;
+				if (j == 1) { r += 70; g += 70; b += 70; }
+				*p = rgb(r, g, b);
+			} else
+				*p = rgb(12, 14, 24);
+		}
+}
+
+static void chrome(void)
+{
+	struct win wins[3];
+	int n = 0, i, j, k, r;
+
+	/* the side panel, the messages, and the toolbar */
+	wins[n].x0 = GX_MAP_PX_W + 3; wins[n].y0 = 2;
+	wins[n].x1 = GX_W - 3; wins[n].y1 = GX_MAP_PX_H - 1; n++;
+	wins[n].x0 = 2; wins[n].y0 = GX_MAP_PX_H + 3;
+	wins[n].x1 = GX_W - 3; wins[n].y1 = GX_C900_H - 2; n++;
+	for (j = 0; j < GX_H; j++)
+		for (i = 0; i < GX_W; i++) {
+			Uint32 *p = &rgba[j * GX_W + i];
+			struct win *w = NULL;
+			int v = fb[j][i], f;
+
+			if (i < GX_MAP_PX_W && j < GX_MAP_PX_H)
+				continue;
+			/* the old rules between the parts give way to frames */
+			if (v == 2 && ((i >= GX_MAP_PX_W + 4 && i < GX_MAP_PX_W + 6 &&
+			    j < GX_MAP_PX_H) || (j >= GX_MAP_PX_H + 4 && j < GX_MAP_PX_H + 6)))
+				v = 0;
+			for (k = 0; k < n; k++)
+				if (i >= wins[k].x0 && i <= wins[k].x1 &&
+				    j >= wins[k].y0 && j <= wins[k].y1)
+					w = &wins[k];
+			if (w == NULL) {
+				/* round the windows, and the toolbar's floor */
+				int t = j >= GX_C900_H ? (j - GX_C900_H) * 10 / GX_BAR_H : 0;
+				Uint32 bg = rgb(9 + t, 10 + t, 17 + t);
+				*p = v == 1 ? INK : v == 2 ? RULE : bg;
+				continue;
+			}
+			f = frame_px(w, i, j);
+			if (f == 1 || f == 4) { *p = rgb(217, 184, 106); continue; }
+			if (f == 2) { *p = rgb(20, 18, 22); continue; }
+			if (v == 1) { *p = INK; continue; }
+			if (v == 2) { *p = RULE; continue; }
+			*p = glass(w, i, j);
+			if (f == 3) *p = blend(*p, 150, 122, 70, 200);
+			/* the text's shadow */
+			if (i > 0 && j > 0 && fb[j - 1][i - 1] == 1)
+				*p = blend(*p, 0, 0, 0, 150);
+			else if (j > 1 && fb[j - 2][i] == 1 && fb[j - 1][i] != 1)
+				*p = blend(*p, 0, 0, 0, 60);
+		}
+	/* bars beside hit points and mana */
+	for (r = 0; r < GX_PROWS; r++) {
+		int y = GX_PANEL_Y + r * GX_ROW_PITCH, x = GX_PANEL_X + 8 * 14;
+		int w = GX_W - 16 - x;
+		if (y + 16 > GX_MAP_PX_H || w < 24)
+			continue;
+		if (!strncmp(ptext[r], "CHP ", 4))
+			hp_bar(x, y + 3, w, 10, st_chp, st_mhp, 0);
+		else if (!strncmp(ptext[r], "MANA", 4) && st_mmana > 0)
+			hp_bar(x, y + 3, w, 10, st_cmana, st_mmana, 1);
+	}
 }
 
 void gx_present(void)

@@ -9,11 +9,17 @@ screen, and adds mouse control, proper arrow keys and a toolbar.
 ![The town in the HD-2D look](docs/screenshot-hd2d-town.png)
 
 The map is drawn as a small lit diorama, in the "HD-2D" style: pixel-art
-tiles and sprites under real lighting. Walls stand up, the torch in your
-hand flickers and throws shadows, rooms have sconces, magma seams glow,
-the town has sun and moon light, and there is bloom, a tilt-shift depth
-of field and drifting dust. All of the art is original. **F8** (or
-Ctrl/Cmd+Shift+L) switches to the classic 1-bit C900 screen:
+tiles and sprites under real lighting, seen through a tilted camera.
+Walls stand up, the torch in your hand flickers and throws shadows, rooms
+have sconces and banners, magma seams glow, and creatures breathe and
+hover. The town has cobbled roads, woods round its walls, sunbeams by
+day and lamp posts and fireflies by night. There is bloom, a tilt-shift
+depth of field, mist and drifting dust, and the panels are dark glass in
+gold frames with bars for hit points and mana. All of the art is
+original. **F8** (or Ctrl/Cmd+Shift+L) switches to the classic 1-bit C900
+screen:
+
+![The town at night, and a dungeon room](docs/screenshot-hd2d-dungeon.png)
 
 ![The town, classic look, with the right-click menu open](docs/screenshot-town.png)
 

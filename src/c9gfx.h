@@ -111,6 +111,7 @@ int gx_pick(int px, int py, int *tx, int *ty);	/* canvas -> map square */
 void gx_cellpos(int tx, int ty, int *px, int *py);	/* its middle */
 void gx_hover(int tx, int ty);		/* the square under the mouse */
 void gx_view(const struct hd_view *v);
+void gx_stats(int chp, int mhp, int cmana, int mmana);	/* for the HD look's bars */
 void gx_look(void);
 int gx_animating(void);
 

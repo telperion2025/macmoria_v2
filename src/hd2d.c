@@ -251,6 +251,7 @@ static int MW, MH, T, KS;		/* squares, square px, px per art px */
 static unsigned char ct[MAXH][MAXW], cf[MAXH][MAXW];
 static float chgt[MAXH][MAXW];		/* block height, 0 for none */
 static unsigned char sconce[MAXH][MAXW];	/* a sconce on its front */
+static unsigned char banner[MAXH][MAXW];	/* a banner on its front, 1 + colour */
 static void place_sconces(void);
 static struct hd_view V;
 static int plx = -1, ply = -1;		/* the player's square */
@@ -975,6 +976,49 @@ static void draw_floor(int x, int y, int t)
 			} else if (t == T_FLOOR_DARK && !V.town) {
 				shade(&a, 0.92f);
 			}
+			if (!V.town && (t == T_FLOOR || t == T_FLOOR_DARK)) {
+				int wx = x + V.wx0, wy = y + V.wy0;
+				uint32_t hc = hsh(wx, wy, 251);
+				if (hc % 13 == 0) {
+					/* a puddle that holds the light */
+					float cx = 4 + (hc >> 8 & 7), cy = 6 + (hc >> 12 & 3);
+					float dx = (i + 0.5f - cx) / 4.5f, dy = (j + 0.5f - cy) / 2.6f;
+					float d = dx * dx + dy * dy + 0.5f * (vnoise(ax * 0.4f, ay * 0.4f, 252) - 0.5f);
+					if (d < 1) {
+						/* still water: the stone under it, darker, and
+						 * a sheen of the sky-light on the far side */
+						shade(&a, 0.6f);
+						a.b *= 1.12f;
+						if (dy < -0.35f && d > 0.45f) {
+							col(&a, .36f, .40f, .46f);
+						}
+						h = hx = hy = 0.5f;
+						a.s = 1.0f;
+					}
+				} else if (hc % 9 == 4) {
+					/* old bones */
+					int bx = 3 + (hc >> 8 & 7), by = 5 + (hc >> 12 & 3);
+					int di = i - bx, dj = j - by;
+					if (di >= 0 && di <= 2 && dj >= 0 && dj <= 2 && !(di == 1 && dj == 1 && 0)) {
+						col(&a, .78f, .74f, .64f);	/* a skull */
+						if (dj == 1 && di != 1) col(&a, .12f, .10f, .09f);
+						if (dj == 2 && di == 1) col(&a, .55f, .50f, .42f);
+						h = 1; hx = di == 2 ? 0.6f : 1; hy = dj == 2 ? 0.6f : 1;
+					} else if ((dj == 4 && di >= -2 && di <= 3) ||
+					    (di - dj == -4 && di >= 4 && di <= 7) ||
+					    ((di == -3 || di == 4) && (dj == 3 || dj == 5))) {
+						col(&a, .70f, .66f, .56f);	/* and the rest */
+						h = 0.9f; hx = 0.9f; hy = 0.5f;
+					}
+				}
+				/* grit and pebbles where the floor meets the walls */
+				if (floor_ao(x, y, (i + 0.5f) / AP, (j + 0.5f) / AP) < 0.75f &&
+				    hf(ax, ay, 253) < 0.07f) {
+					col(&a, .38f, .35f, .32f);
+					shade(&a, 0.8f + 0.5f * hf(ax, ay, 254));
+					h = 1; hx = 0.4f; hy = 0.4f;
+				}
+			}
 			for (sj = 0; sj < KS; sj++)
 				for (si = 0; si < KS; si++) {
 					int px = x * T + i * KS + si, py = y * T + j * KS + sj;
@@ -1127,6 +1171,74 @@ static void draw_front(int x, int y, int t)
 			if (ow && i == 0) nx -= 0.7f;
 			if (oe && i == AP - 1) nx += 0.7f;
 			ao = 0.45f + 0.55f * smooth(0, 0.6f, (float)(fh - j) / AP);
+			if (front == M_BRICK) {
+				float st = vnoise((ax0 + i) * 0.45f, fy * 3.1f, 241);
+				if (j >= fh - 2) {
+					/* a plinth of bigger stones */
+					col(&a, .30f, .27f, .25f);
+					shade(&a, 0.8f + 0.35f * hf((ax0 + i + 3) / 6, fy, 242));
+					if ((ax0 + i + 3) % 6 == 0) shade(&a, 0.5f);
+					if (j == fh - 2) { nz += 0.7f; shade(&a, 1.15f); }
+				} else if (st > 0.72f && hf(ax0 + i, j, 243) < 0.85f) {
+					/* damp running down */
+					shade(&a, 0.72f);
+					a.r *= 0.9f;
+					a.s = 0.75f;
+					if (j > fh - 6 && st > 0.8f) {
+						col(&a, .17f, .24f, .12f);	/* moss */
+						a.s = 0.1f;
+					}
+				}
+				/* cobwebs in the corners of rooms */
+				if (j < 7 && (y + 1 < MH) && (cf[y + 1][x] & HD_ROOM) &&
+				    hsh(x + V.wx0, y + V.wy0, 244) % 3 == 0) {
+					int ci = -1;
+					if (blk(x - 1, y + 1) && i < 8) ci = i;
+					else if (blk(x + 1, y + 1) && i >= 8) ci = AP - 1 - i;
+					if (ci >= 0) {
+						float r = sqrtf((float)(ci * ci + j * j)), an = atan2f((float)j, (float)ci);
+						float sp = fmodf(an + 0.05f, 0.39f);
+						if (r < 7.5f && (sp < 0.1f || fabsf(r - 2.5f) < 0.35f ||
+						    fabsf(r - 4.6f) < 0.35f || fabsf(r - 6.6f) < 0.35f)) {
+							a.r = mixf(a.r, .62f, 0.7f);
+							a.g = mixf(a.g, .62f, 0.7f);
+							a.b = mixf(a.b, .64f, 0.7f);
+							nx = 0; nz = 0.4f;
+							a.s = 0.3f;
+						}
+					}
+				}
+			}
+			if (banner[y][x] && i >= 3 && i <= 12 && j >= 0 && j <= 11) {
+				static const float bc[4][3] = {
+					{ .46f, .07f, .08f }, { .10f, .15f, .42f },
+					{ .10f, .30f, .14f }, { .32f, .10f, .38f } };
+				const float *c3 = bc[banner[y][x] - 1];
+				int bi = i - 3;
+				if (j == 0) {
+					col(&a, .16f, .15f, .16f);	/* the rod */
+					a.s = 0.7f; nz = 0.8f; nx = 0;
+					if (bi == 0 || bi == 9) shade(&a, 1.4f);
+				} else if (bi >= 1 && bi <= 8 &&
+				    !(j >= 10 && (bi == 4 || bi == 5)) && !(j == 11 && (bi == 3 || bi == 6))) {
+					col(&a, c3[0], c3[1], c3[2]);
+					nx = sinf(bi * 1.7f + 0.6f) * 0.45f;
+					nz = 0.1f;
+					shade(&a, 0.85f + 0.3f * (nx + 0.45f));
+					if (bi == 1 || bi == 8 || j == 1) {
+						col(&a, .78f, .62f, .25f);	/* gold trim */
+						a.s = 0.6f;
+					}
+					{	/* the emblem: a gold sun */
+						float ex = bi - 4.5f, ey = j - 5.5f;
+						if (fabsf(ex) + fabsf(ey) < 2.6f && (fabsf(ex) + fabsf(ey) > 1.4f || (bi + j) % 2)) {
+							col(&a, .90f, .74f, .30f);
+							a.s = 0.7f;
+						}
+					}
+					ao = 0.85f;
+				}
+			}
 			if (sconce[y][x] && i >= 5 && i <= 10) {
 				/* an iron sconce with a flame */
 				int fj = j - (fh - 10);
@@ -1812,6 +1924,7 @@ static void place_sconces(void)
 	int x, y;
 
 	memset(sconce, 0, sizeof sconce);
+	memset(banner, 0, sizeof banner);
 	if (V.town)
 		return;
 	for (y = 0; y + 1 < MH; y++)
@@ -1826,6 +1939,23 @@ static void place_sconces(void)
 			    (x > 2 && sconce[y][x - 3]))
 				continue;
 			sconce[y][x] = 1;
+		}
+	/* banners between them, on the walls of rooms */
+	for (y = 0; y + 1 < MH; y++)
+		for (x = 1; x + 1 < MW; x++) {
+			int t = ct[y][x], k;
+			if (t != T_GRANITE || blk(x, y + 1) || !known(x, y + 1) ||
+			    !(cf[y + 1][x] & HD_ROOM) || sconce[y][x])
+				continue;
+			if (hsh(x + V.wx0, y + V.wy0, 192) % 6 != 2)
+				continue;
+			for (k = -2; k <= 2; k++)
+				if (x + k >= 0 && x + k < MW && k != 0 &&
+				    (banner[y][x + k] || (abs(k) < 2 && sconce[y][x + k])))
+					break;
+			if (k <= 2)
+				continue;
+			banner[y][x] = 1 + (int)(hsh(V.wx0 / 7, V.wy0 / 7 + y / 9, 193) % 4);
 		}
 }
 
@@ -1850,7 +1980,7 @@ static void setup_light(void)
 			} else if (f & HD_TL) {
 				a[0] = .045f; a[1] = .045f; a[2] = .06f;
 			} else {
-				a[0] = .028f; a[1] = .032f; a[2] = .055f;
+				a[0] = .042f; a[1] = .048f; a[2] = .085f;
 			}
 			/* glowing things light what is round them */
 			switch (t) {
@@ -1897,7 +2027,7 @@ static void setup_light(void)
 	for (y = 0; y < MH && nfire < MAXFIRE; y++)
 		for (x = 0; x < MW && nfire < MAXFIRE; x++)
 			if (sconce[y][x])
-				add_fire(x, y + 1, x + 0.5f, y + 1.12f, 0.42f, 2.6f, 6.5f);
+				add_fire(x, y + 1, x + 0.5f, y + 1.12f, 0.55f, 2.6f, 6.5f);
 	/* the town's lamps, at night */
 	if (V.town && V.night)
 		for (i = 0; i < nlamp && nfire < MAXFIRE; i++) {
@@ -2501,13 +2631,22 @@ static void post_rows(int y0, int y1)
 	int stride = p_stride, w1 = p_w1, h1 = p_h1, w2 = p_w2, h2 = p_h2;
 	int wd = p_wd, hd = p_hd, x, y, bw = ow;
 	float fy = focus_row;
-	float sharp = 4.0f * TO, ramp = 6.0f * TO;
+	float sharp = 5.0f * TO, ramp = 7.0f * TO;
 	float cx = ow * 0.5f, cy = oh * 0.5f;
 	float vr = 1 / (cx * cx + cy * cy);
+	float t = c_t, ms = 1.0f / TO;
+	/* low mist: how thick, and the colour of the dark in it */
+	float mk = V.town ? (V.night ? 0.22f : 0.0f) : 0.30f;
+	float mf[3] = { .002f, .003f, .006f };
+	/* light shafts from the sky, slanting down from the upper left */
+	float rk = V.town ? (V.night ? 0.025f : 0.13f) : 0.0f;
+	float rc[3] = { 1.0f, .86f, .62f };
+
+	if (V.night) { rc[0] = .45f; rc[1] = .58f; rc[2] = .95f; }
 
 	for (y = y0; y < y1; y++) {
 		float dist = fabsf(y + 0.5f - fy);
-		float f = 0.85f * smooth(sharp, sharp + ramp, dist);
+		float f = 0.7f * smooth(sharp, sharp + ramp, dist);
 		float haze = f * 0.10f;
 		for (x = 0; x < bw; x++) {
 			size_t i = (size_t)y * bw + x;
@@ -2525,6 +2664,25 @@ static void post_rows(int y0, int y1)
 			r = c[0] + b1[0] * 0.65f + b2[0] * 0.55f;
 			g = c[1] + b1[1] * 0.65f + b2[1] * 0.55f;
 			b = c[2] + b1[2] * 0.65f + b2[2] * 0.55f;
+			if (mk > 0) {
+				/* mist drifting over the ground, lit by what is near */
+				float wx = (x + 0.5f) * ms + V.wx0, wy = (y + 0.5f) * ms + V.wy0;
+				float m = fbm(wx * 0.35f + t * 0.045f, wy * 0.7f + t * 0.012f, 411);
+				m = smooth(0.38f, 0.78f, m) * mk;
+				if (m > 0.002f) {
+					sample(blurA, wd, hd, (x + 0.5f) / 2, (y + 0.5f) / 2, d);
+					r += m * (mf[0] + d[0] * 0.9f);
+					g += m * (mf[1] + d[1] * 0.9f);
+					b += m * (mf[2] + d[2] * 0.9f);
+				}
+			}
+			if (rk > 0) {
+				float u = (x * 0.8f - y * 0.6f) * ms + V.wx0 * 0.8f - V.wy0 * 0.6f;
+				float sh = vnoise(u * 0.55f + t * 0.06f, t * 0.03f, 421);
+				sh = sh * sh * sh * sh * smooth(0.1f, 0.45f, vnoise(u * 0.13f, 0, 422));
+				sh *= rk * (1.15f - (float)y / oh);
+				r += sh * rc[0]; g += sh * rc[1]; b += sh * rc[2];
+			}
 			/* haze where it is out of focus */
 			l = fminf(1, (r + g + b) * 3);
 			r = mixf(r, 0.05f, haze * l); g = mixf(g, 0.06f, haze * l);
@@ -2843,7 +3001,7 @@ void hd_render(uint32_t *out, int stride, const struct hd_frame *fr,
 			if (c == T_PLAYER) { plx = x; ply = y; }
 			chgt[y][x] = 0;
 			if (is_block(ct[y][x]))
-				chgt[y][x] = c == T_RUBBLE ? 0.3f : 0.6f;
+				chgt[y][x] = c == T_RUBBLE ? 0.3f : V.town ? 0.6f : 0.78f;
 			if (V.town && ct[y][x] == T_UNKNOWN) {
 				int wx = x + V.wx0, wy = y + V.wy0;
 				if (wx < 0 || wy < 0 || wx >= V.ww || wy >= V.wh)
