@@ -91,9 +91,15 @@ int main(int argc, char **argv)
 		fill(22, 4, 26, 7, T_PERMANENT, HD_PL | HD_FM);
 		t[7][24] = T_STORE_TEMPLE;
 		fill(4, 11, 10, 14, T_PERMANENT, HD_PL | HD_FM);
-		t[14][7] = T_STORE_ALCHEMY;
+		t[11][7] = T_STORE_ALCHEMY;
 		fill(17, 12, 23, 15, T_PERMANENT, HD_PL | HD_FM);
 		t[12][20] = T_STORE_MAGIC;
+		/* the road, and paths to the doors */
+		for (x = 1; x < W - 1; x++) { f[9][x] |= HD_ROAD; f[10][x] |= HD_ROAD; }
+		for (y = 7; y < 9; y++) f[y][6] |= HD_ROAD;
+		for (y = 6; y < 9; y++) f[y][16] |= HD_ROAD;
+		f[8][24] |= HD_ROAD;
+		f[11][20] |= HD_ROAD;
 		t[9][14] = T_PLAYER;
 		t[8][11] = T_m_t; t[10][18] = T_m_p; t[7][21] = T_M_C;
 		t[16][14] = T_STAIRS_DOWN;
@@ -108,9 +114,6 @@ int main(int argc, char **argv)
 			if (sx >= 0 && sy >= 0 && sx < W && sy < H) {
 				et[y][x] = t[sy][sx];
 				ef[y][x] = f[sy][sx];
-			} else if (v.town) {
-				et[y][x] = T_FLOOR;
-				ef[y][x] = HD_PL | HD_FM;
 			}
 		}
 	memset(&fr, 0, sizeof fr);

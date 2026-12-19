@@ -22,6 +22,7 @@
 #define HD_FM		4	/* remembered */
 #define HD_ROOM		8	/* part of a room */
 #define HD_IN		16	/* inside the level */
+#define HD_ROAD		32	/* a road or path, in the town */
 
 struct hd_view {
 	int town;		/* the town level */

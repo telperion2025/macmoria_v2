@@ -168,6 +168,7 @@ static unsigned char *alb;		/* rgb, sRGB */
 static unsigned char *emi;		/* rgb, emitted, x 1/64 */
 static signed char *nrm;		/* xyz, x 1/127 */
 static unsigned char *knd, *aob, *spc, *anm;
+static unsigned char *occ;		/* 1 + the row of a tree in front */
 static float *blurA, *blurB, *blm1, *blm2;
 static float *lbase, *ltorch;		/* baked light, rgb */
 /* sprite shadows, one value per art pixel: 1 lit, 0 dark */
@@ -201,6 +202,7 @@ static void ensure(int w, int h)
 		aob = grow(aob, n);
 		spc = grow(spc, n);
 		anm = grow(anm, n);
+		occ = grow(occ, n);
 		lbase = grow(lbase, n * 3 * sizeof(float));
 		ltorch = grow(ltorch, n * 3 * sizeof(float));
 	}
@@ -257,6 +259,8 @@ static int plx = -1, ply = -1;		/* the player's square */
 static int bld[MAXH][MAXW], nbld;
 static int bx0[MAXW * MAXH], by0[MAXW * MAXH], bx1[MAXW * MAXH], by1[MAXW * MAXH];
 static float focus_row;
+
+#define CT_FOREST 200			/* the woods round the town */
 
 static int is_sprite(int t)
 {
@@ -360,7 +364,7 @@ static int sign_px(int t, int i, int j)
 enum {
 	M_FLOOR, M_GRASS, M_ROCK, M_BRICK, M_MAGMA, M_QUARTZ, M_VEIN,
 	M_PERM, M_PERM_FRONT, M_TWALL, M_TWALL_FRONT, M_ROOF, M_HOUSE,
-	M_SHOP, M_DOOR_TOP, M_DOOR, M_RUBBLE, M_VOID
+	M_SHOP, M_DOOR_TOP, M_DOOR, M_RUBBLE, M_COBBLE, M_FOREST, M_VOID
 };
 
 struct texel {
@@ -711,6 +715,57 @@ static void tex(int m, int ax, int ay, int fy, struct texel *o)
 		o->h = clampf(1 - bd * 0.12f, 0, 1);
 		break;
 	}
+	case M_COBBLE: {	/* rounded cobbles, set in sand */
+		int cx0 = (int)floorf(ax / 5.0f), cy0 = (int)floorf(ay / 4.0f), i, j;
+		int bx = 0, by = 0;
+		float bd = 1e9f, d2 = 1e9f, px = ax + 0.5f, py = ay + 0.5f, e;
+		for (j = -1; j <= 1; j++)
+			for (i = -1; i <= 1; i++) {
+				float fx = (cx0 + i) * 5 + 1 + hf(cx0 + i, cy0 + j, 211) * 3;
+				float fyy = (cy0 + j) * 4 + 1 + hf(cx0 + i, cy0 + j, 212) * 2;
+				float d = (px - fx) * (px - fx) * 0.7f + (py - fyy) * (py - fyy);
+				if (d < bd) { d2 = bd; bd = d; bx = cx0 + i; by = cy0 + j; }
+				else if (d < d2) d2 = d;
+			}
+		e = sqrtf(d2) - sqrtf(bd);
+		if (e < 0.6f) {
+			col(o, .36f, .31f, .24f);	/* sand between */
+			shade(o, 0.8f + 0.3f * hf(ax, ay, 213));
+			o->h = 0;
+			o->s = 0.05f;
+			break;
+		}
+		t = hf(bx, by, 214);
+		col(o, .52f, .48f, .43f);
+		if (t < 0.25f) col(o, .47f, .45f, .44f);
+		else if (t > 0.8f) col(o, .56f, .47f, .38f);
+		shade(o, 0.8f + 0.3f * hf(bx, by, 215));
+		o->h = clampf(e / 2.2f, 0, 1);
+		if (e > 1.6f && hf(ax, ay, 216) < 0.25f) shade(o, 1.08f);
+		/* worn smooth: they shine */
+		o->s = 0.25f;
+		break;
+	}
+	case M_FOREST: {	/* moss, needles and fallen leaves */
+		n = fbm(ax * 0.07f, ay * 0.07f, 221);
+		col(o, mixf(.16f, .26f, n), mixf(.24f, .32f, n), mixf(.10f, .12f, n));
+		t = hf(ax, ay, 222);
+		shade(o, 0.7f + 0.45f * t);
+		o->h = 0.2f + 0.6f * t;
+		t = hf(ax >> 1, ay >> 1, 223);
+		if (t < 0.06f) {			/* fallen leaves */
+			int k = (int)(hsh(ax >> 1, ay >> 1, 224) % 3);
+			if (k == 0) col(o, .55f, .32f, .12f);
+			if (k == 1) col(o, .62f, .48f, .18f);
+			if (k == 2) col(o, .40f, .22f, .12f);
+			o->h = 0.8f;
+		} else if (t > 0.985f) {		/* a small fern */
+			col(o, .30f, .46f, .18f);
+			o->h = 1;
+		}
+		o->s = 0.04f;
+		break;
+	}
 	default:
 		col(o, 0, 0, 0);
 		o->h = 0;
@@ -757,6 +812,27 @@ static int floor_mat(void)
 	return V.town ? M_GRASS : M_FLOOR;
 }
 
+/* a road or path in the town, or a shop's door at the end of one */
+static int is_road(int x, int y)
+{
+	int t;
+
+	if (x < 0 || y < 0 || x >= MW || y >= MH)
+		return 0;
+	t = ct[y][x];
+	if (t >= T_STORE_GENERAL && t <= T_STORE_HOME)
+		return 1;
+	return V.town && (cf[y][x] & HD_ROAD) && !blk(x, y);
+}
+
+/* a flower bed along the foot of a house's front */
+static int flower_bed(int x, int y)
+{
+	return V.town && y >= 2 && bld[y - 2][x] && !blk(x, y - 1) &&
+	    !blk(x, y) && !is_road(x, y) && !is_road(x, y - 1) &&
+	    ct[y][x] != CT_FOREST;
+}
+
 /* the light ambient occlusion makes near walls, for floor pixel u, v
  * (0..1 across the square) of square x, y */
 static float floor_ao(int x, int y, float u, float v)
@@ -783,19 +859,68 @@ static float floor_ao(int x, int y, float u, float v)
 /* the floor of square x, y, with a decal for stairs, traps and so on */
 static void draw_floor(int x, int y, int t)
 {
-	int i, j, si, sj, m = floor_mat();
+	int i, j, si, sj, m0 = floor_mat(), m;
 	int ax0 = (x + V.wx0) * AP, ay0 = (y + V.wy0) * AP;
+	int road = is_road(x, y), bed = flower_bed(x, y);
+	int rn = is_road(x, y - 1), rs = is_road(x, y + 1), rw = is_road(x - 1, y),
+	    re = is_road(x + 1, y);
 	struct texel a, b, c;
 
+	if (t == CT_FOREST)
+		m0 = M_FOREST;
 	for (j = 0; j < AP; j++)
 		for (i = 0; i < AP; i++) {
 			float h, hx, hy;
 			int ax = ax0 + i, ay = ay0 + j;
 
+			m = m0;
+			if (road) {
+				/* cobbles, with a ragged edge into the grass */
+				float e = 99, rag = 1.2f + 2.6f * vnoise(ax * 0.35f, ay * 0.35f, 217);
+				if (!rn) e = fminf(e, j + 0.5f);
+				if (!rs) e = fminf(e, AP - j - 0.5f);
+				if (!rw) e = fminf(e, i + 0.5f);
+				if (!re) e = fminf(e, AP - i - 0.5f);
+				if (e > rag)
+					m = M_COBBLE;
+			}
 			tex(m, ax, ay, 0, &a);
 			tex(m, ax + 1, ay, 0, &b);
 			tex(m, ax, ay + 1, 0, &c);
 			h = a.h; hx = b.h; hy = c.h;
+			if (road && m != M_COBBLE && hf(ax, ay, 218) < 0.5f) {
+				/* trodden earth at the road's edge */
+				col(&a, .40f, .32f, .22f);
+				shade(&a, 0.85f + 0.3f * hf(ax, ay, 219));
+				h = hx = hy = 0.3f;
+			}
+			if (bed && j < 6) {
+				/* dark earth, flowers, a kerb of small stones */
+				int fk = (int)(hsh((ax + 1) / 3, ay / 3, 231) % 7);
+				float fl = hf(ax, ay, 232);
+				col(&a, .22f, .15f, .10f);
+				shade(&a, 0.8f + 0.4f * fl);
+				h = 0.3f; hx = hy = 0.3f;
+				if (j == 5) {
+					col(&a, .55f, .52f, .47f);
+					shade(&a, 0.85f + 0.3f * hf(ax / 2, 0, 233));
+					h = 0.8f; hy = 0.3f; hx = (ax & 1) ? 0.5f : 0.8f;
+				} else if (fl < 0.55f) {
+					col(&a, .20f, .40f, .14f);	/* leaves */
+					shade(&a, 0.8f + 0.5f * fl);
+					h = 0.6f + fl * 0.6f;
+					hx = 0.6f; hy = 0.5f;
+					if (((ax + 1) % 3 == 1) && (ay % 3 == 1) && fk < 5) {
+						static const float fc[5][3] = {
+							{ .92f, .22f, .20f }, { .98f, .82f, .25f },
+							{ .95f, .93f, .88f }, { .70f, .40f, .90f },
+							{ .98f, .55f, .70f } };
+						col(&a, fc[fk][0], fc[fk][1], fc[fk][2]);
+						h = 1.2f;
+						a.s = 0.3f;
+					}
+				}
+			}
 			/* decals */
 			if (t == T_STAIRS_DOWN && i >= 2 && i <= 13 && j >= 2 && j <= 13) {
 				int step = (j - 2) / 3;
@@ -1292,6 +1417,316 @@ static void contact_shadow(int x, int y, int t)
 		}
 }
 
+
+/* ---------------------------------------------------------------- */
+/* props: the woods round the town, and its lamp posts               */
+
+#define MAXTREE 600
+static struct tree {
+	int x, y;		/* the square it grows in */
+	float cx, by;		/* trunk and foot, in squares */
+	float r, trunk;		/* canopy radius, trunk height: art px */
+	int kind;		/* 0 broadleaf, 1 pine, 2 bush */
+	float col[3];
+	int seed;
+} trees[MAXTREE];
+static int ntree;
+
+#define MAXLAMP 16
+static struct lamp { int x, y; float lx, ly; } lamps[MAXLAMP];
+static int nlamp;
+
+static void plan_props(void)
+{
+	static const float leaf[5][3] = {
+		{ .17f, .34f, .13f }, { .22f, .40f, .15f }, { .14f, .29f, .14f },
+		{ .27f, .41f, .14f }, { .33f, .36f, .12f },
+	};
+	int x, y;
+
+	ntree = nlamp = 0;
+	if (!V.town)
+		return;
+	for (y = 0; y < MH; y++)
+		for (x = 0; x < MW; x++) {
+			int wx = x + V.wx0, wy = y + V.wy0, k;
+			float u = hf(wx, wy, 301);
+			struct tree *t;
+			if (ct[y][x] != CT_FOREST || ntree >= MAXTREE)
+				continue;
+			t = &trees[ntree];
+			t->x = x; t->y = y;
+			t->seed = (int)(hsh(wx, wy, 302) & 0xFFFF);
+			t->cx = x + 0.5f + (hf(wx, wy, 303) - 0.5f) * 0.5f;
+			t->by = y + 0.62f + hf(wx, wy, 304) * 0.3f;
+			if (u < 0.5f) {
+				t->kind = 0;
+				t->r = 9.5f + 4 * hf(wx, wy, 305);
+				t->trunk = 7 + 5 * hf(wx, wy, 306);
+			} else if (u < 0.78f) {
+				t->kind = 1;
+				t->r = 8 + 3 * hf(wx, wy, 305);
+				t->trunk = 4;
+			} else if (u < 0.93f) {
+				t->kind = 2;
+				t->r = 5 + 2.5f * hf(wx, wy, 305);
+				t->trunk = 0;
+			} else
+				continue;
+			k = (int)(hsh(wx, wy, 307) % 5);
+			t->col[0] = leaf[k][0]; t->col[1] = leaf[k][1]; t->col[2] = leaf[k][2];
+			if (t->kind == 1) {
+				t->col[0] = .11f; t->col[1] = .24f; t->col[2] = .17f;
+			}
+			ntree++;
+		}
+	/* lamp posts along the main road, every so often */
+	for (y = 0; y < MH; y++)
+		for (x = 1; x + 1 < MW; x++) {
+			int wx = x + V.wx0, side;
+			if (nlamp >= MAXLAMP) break;
+			if (blk(x, y) || is_road(x, y) || ct[y][x] == CT_FOREST ||
+			    ct[y][x] == T_UNKNOWN || !(cf[y][x] & HD_IN))
+				continue;
+			if (is_road(x - 1, y + 1) && is_road(x, y + 1) &&
+			    is_road(x + 1, y + 1) && wx % 12 == 4)
+				side = 1;		/* north of the road */
+			else if (is_road(x - 1, y - 1) && is_road(x, y - 1) &&
+			    is_road(x + 1, y - 1) && wx % 12 == 10)
+				side = -1;		/* south of it */
+			else
+				continue;
+			lamps[nlamp].x = x;
+			lamps[nlamp].y = y;
+			lamps[nlamp].lx = x + 0.5f;
+			lamps[nlamp].ly = side > 0 ? y + 0.88f : y + 0.3f;
+			nlamp++;
+		}
+}
+
+/* put one art pixel of an upright prop into the G-buffer */
+static void prop_px(float axf, float ayf, int row, const struct texel *a,
+    float nx, float ny, float nz, float footy, float footpy, float ao)
+{
+	int si, sj;
+
+	for (sj = 0; sj < KS; sj++)
+		for (si = 0; si < KS; si++) {
+			int px = (int)(axf * KS) + si, py = (int)(ayf * KS) + sj;
+			float wx = (px + 0.5f) / T, wz = (footpy - py) / T;
+			if (px < 0 || py < 0 || px >= bw || py >= bh)
+				continue;
+			gput(px, py, a, nx, ny, nz, K_SPRITE, wx, footy,
+			    wz > 0 ? wz : 0, wx, footy - 0.3f, ao);
+			occ[(size_t)py * bw + px] = (unsigned char)(row + 1);
+		}
+}
+
+static void draw_tree(const struct tree *t)
+{
+	struct texel a;
+	float fx = t->cx * AP, fy = t->by * AP;	/* the foot, in art px */
+	float footpy = t->by * T, r = t->r;
+	int i, j, k, ncl = 0;
+	float clx[9], cly[9], clr[9];
+
+	memset(&a, 0, sizeof a);
+	if (t->kind != 1) {
+		/* the canopy: clumps round a centre, the lowest in front */
+		float ccy = fy - t->trunk - r * 0.8f;
+		int n = t->kind == 2 ? 5 : 8;
+		for (k = 0; k < n; k++) {
+			float an = k * 6.2832f / (n - 1) + hf(t->seed, k, 311) * 0.8f;
+			float d = k == n - 1 ? 0 : r * (0.42f + 0.15f * hf(t->seed, k, 312));
+			clx[ncl] = fx + cosf(an) * d * 1.1f;
+			cly[ncl] = ccy + sinf(an) * d * 0.8f;
+			clr[ncl] = r * (k == n - 1 ? 0.72f : 0.5f + 0.15f * hf(t->seed, k, 313));
+			ncl++;
+		}
+		/* sort by height, so lower clumps are drawn last */
+		for (i = 0; i < ncl; i++)
+			for (j = i + 1; j < ncl; j++)
+				if (cly[j] < cly[i]) {
+					float q;
+					q = clx[i]; clx[i] = clx[j]; clx[j] = q;
+					q = cly[i]; cly[i] = cly[j]; cly[j] = q;
+					q = clr[i]; clr[i] = clr[j]; clr[j] = q;
+				}
+	}
+	/* the trunk */
+	if (t->trunk > 0) {
+		float tw = 1.6f + r * 0.08f;
+		for (j = (int)(fy - t->trunk - r * 0.6f); j <= (int)fy; j++)
+			for (i = (int)(fx - tw - 2); i <= (int)(fx + tw + 2); i++) {
+				float dx = i + 0.5f - fx, w = tw;
+				if (j >= (int)fy - 1) w += 1.2f;	/* roots */
+				if (fabsf(dx) > w) continue;
+				col(&a, .30f, .21f, .14f);
+				shade(&a, 0.75f + 0.4f * hf(i - (int)fx, j / 3, t->seed + 321));
+				if (hf(i, j, 322) < 0.12f) shade(&a, 0.7f);
+				prop_px((float)i, (float)j, t->y, &a, dx / w * 0.9f, 0.6f, 0,
+				    t->by, footpy, 0.55f);
+			}
+	}
+	if (t->kind == 1) {
+		/* a pine: tiers of drooping boughs */
+		int tiers = 4, top = (int)(fy - t->trunk - r * 3.0f);
+		float th = (fy - t->trunk - top) / tiers;
+		for (k = 0; k < tiers; k++) {
+			float ty0 = top + k * th * 0.78f, ty1 = top + (k + 1) * th + 1.5f;
+			float hw = r * (0.45f + 0.55f * (k + 1) / tiers);
+			for (j = (int)ty0; j <= (int)ty1 + 2; j++)
+				for (i = (int)(fx - hw - 1); i <= (int)(fx + hw + 1); i++) {
+					float dx = i + 0.5f - fx, v = (j + 0.5f - ty0) / (ty1 - ty0);
+					float w = hw * v, droop = (1 - fabsf(dx) / hw) * 1.8f;
+					float nz, nx, sh;
+					if (v < 0 || fabsf(dx) > w + (hf(i, j, t->seed + 331) - 0.5f) * 1.4f)
+						continue;
+					if (j + 0.5f > ty1 - droop + (hf(i, 0, t->seed + 332)) * 1.5f)
+						continue;
+					a.r = t->col[0]; a.g = t->col[1]; a.b = t->col[2];
+					sh = 0.75f + 0.45f * hf(i, j, t->seed + 333);
+					if (((i + j * 2) & 3) == 0) sh *= 1.15f;	/* needles */
+					shade(&a, sh);
+					a.s = 0.05f;
+					nx = dx / (hw + 0.5f) * 0.9f;
+					nz = 0.8f - v * 0.9f;
+					prop_px((float)i, (float)j, t->y, &a, nx, 0.55f, nz,
+					    t->by, footpy, 0.45f + 0.55f * v);
+				}
+		}
+		return;
+	}
+	/* the clumps of leaves */
+	{
+		int x0 = (int)(fx - r * 1.6f), x1 = (int)(fx + r * 1.6f);
+		int y0 = (int)(fy - t->trunk - r * 2.2f), y1 = (int)(fy - t->trunk + r * 0.4f);
+		for (j = y0; j <= y1; j++)
+			for (i = x0; i <= x1; i++) {
+				int best = -1;
+				float u = 0, v = 0, sh, s, n;
+				for (k = 0; k < ncl; k++) {
+					float du = (i + 0.5f - clx[k]) / clr[k];
+					float dv = (j + 0.5f - cly[k]) / clr[k];
+					float rr = du * du + dv * dv;
+					float edge = 1 - 0.28f * hf(i, j, t->seed + 341);
+					if (rr < edge) { best = k; u = du; v = dv; }
+				}
+				if (best < 0) continue;
+				s = sqrtf(clampf(1 - u * u - v * v, 0, 1));
+				n = vnoise((i + t->seed) * 0.55f, j * 0.55f, 342);
+				a.r = t->col[0]; a.g = t->col[1]; a.b = t->col[2];
+				sh = 0.68f + 0.55f * n;
+				/* little leaf shapes catch the light up top */
+				if (v < -0.2f && hf(i, j, t->seed + 343) < 0.18f)
+					sh *= 1.3f;
+				if (hf(i, j, t->seed + 344) < 0.06f)
+					sh *= 0.65f;
+				shade(&a, sh);
+				a.s = 0.06f;
+				prop_px((float)i, (float)j, t->y, &a,
+				    u + (n - 0.5f) * 0.5f, 0.35f + s,
+				    -v * 0.9f + (n - 0.5f) * 0.4f, t->by, footpy,
+				    (0.5f + 0.5f * smooth(-1, 0.4f, -v)) *
+				    (0.75f + 0.25f * (float)best / ncl));
+			}
+	}
+}
+
+/* a lamp post: an iron post and a glass lantern */
+static void draw_lamp(const struct lamp *l)
+{
+	struct texel a;
+	float fx = l->lx * AP, fy = l->ly * AP, footpy = l->ly * T;
+	int i, j;
+
+	memset(&a, 0, sizeof a);
+	for (j = (int)fy - 26; j <= (int)fy; j++)
+		for (i = (int)fx - 4; i <= (int)fx + 3; i++) {
+			int dj = (int)fy - j, di = i - (int)fx;
+			float nx = 0, nz = 0, ao = 0.8f;
+			if (dj <= 1 && di >= -2 && di <= 1) {		/* the foot */
+				col(&a, .16f, .16f, .17f); nz = 0.5f;
+			} else if (dj > 1 && dj < 19 && (di == -1 || di == 0)) {
+				col(&a, .14f, .14f, .16f);			/* the post */
+				nx = di == -1 ? -0.5f : 0.5f;
+				a.s = 0.5f;
+			} else if (dj == 19 && di >= -2 && di <= 1) {
+				col(&a, .14f, .14f, .16f); nz = 0.6f; a.s = 0.5f;
+			} else if (dj >= 20 && dj <= 24 && di >= -2 && di <= 1) {
+				/* the lantern */
+				int core = dj >= 21 && dj <= 23 && (di == -1 || di == 0);
+				if (di == -2 || di == 1) {
+					col(&a, .13f, .13f, .15f); nx = di < 0 ? -0.5f : 0.5f;
+				} else {
+					col(&a, .95f, .80f, .45f);
+					a.s = 0.9f;
+					if (V.night) {
+						a.er = core ? 5.0f : 3.2f;
+						a.eg = core ? 3.8f : 1.9f;
+						a.eb = core ? 1.6f : 0.6f;
+						a.a = A_FLAME;
+					} else
+						col(&a, .55f, .55f, .50f);
+				}
+			} else if (dj == 25 && di >= -3 && di <= 2) {
+				col(&a, .12f, .12f, .14f); nz = 0.9f; a.s = 0.4f;	/* cap */
+			} else if (dj == 26 && di >= -1 && di <= 0) {
+				col(&a, .12f, .12f, .14f); nz = 0.9f;
+			} else
+				continue;
+			prop_px((float)i, (float)j, l->y, &a, nx, 1, nz, l->ly, footpy, ao);
+			a.er = a.eg = a.eb = 0; a.a = A_NONE; a.s = 0.08f;
+		}
+}
+
+/* the props whose foot is in row y, back to front */
+static void draw_props(int y)
+{
+	int k;
+
+	for (k = 0; k < ntree; k++)
+		if (trees[k].y == y)
+			draw_tree(&trees[k]);
+	for (k = 0; k < nlamp; k++)
+		if (lamps[k].y == y)
+			draw_lamp(&lamps[k]);
+}
+
+/* the shadows the trees cast on the ground, along the sun's rays */
+static void tree_shadows(float *buf, float lx, float ly, float lz)
+{
+	int k, i, j;
+
+	for (k = 0; k < ntree; k++) {
+		const struct tree *t = &trees[k];
+		float zc = (t->trunk + t->r * (t->kind == 1 ? 1.4f : 0.9f)) / AP;
+		float rad = t->r / AP * (t->kind == 1 ? 0.8f : 1.05f);
+		float sx = t->cx - lx * zc / lz, sy = t->by - ly * zc / lz;
+		int ax0 = (int)((sx - rad * 1.6f) * AP), ax1 = (int)((sx + rad * 1.6f) * AP);
+		int ay0 = (int)((sy - rad * 1.2f) * AP), ay1 = (int)((sy + rad * 1.2f) * AP);
+		for (j = ay0; j <= ay1; j++)
+			for (i = ax0; i <= ax1; i++) {
+				float dx = ((i + 0.5f) / AP - sx) / (rad * 1.35f);
+				float dy = ((j + 0.5f) / AP - sy) / rad;
+				float d = dx * dx + dy * dy, m;
+				if (i < 0 || j < 0 || i >= aw || j >= ah || d >= 1) continue;
+				m = 1 - 0.62f * smooth(1, 0.55f, d) *
+				    (0.8f + 0.2f * hf(i / 2, j / 2, 351));
+				buf[j * aw + i] *= m;
+			}
+		/* the trunk's shadow */
+		if (t->trunk > 0)
+			for (j = 0; j < 24; j++) {
+				float s = j / 24.0f * (t->trunk + t->r * 0.5f) / AP;
+				int ax = (int)((t->cx - lx * s / lz) * AP);
+				int ay = (int)((t->by - ly * s / lz) * AP);
+				if (ax < 0 || ay < 0 || ax >= aw || ay >= ah) continue;
+				buf[ay * aw + ax] *= 0.5f;
+			}
+	}
+}
+
 /* ---------------------------------------------------------------- */
 /* light                                                             */
 
@@ -1302,9 +1737,10 @@ static int has_torch;
 static float tlx, tly, tlz;			/* the torch, in squares */
 /* flames that light the scene: the player's torch (first, if carried)
  * and sconces on the walls of lit rooms */
-#define MAXFIRE 12
+#define MAXFIRE 24
 static struct fire {
 	float x, y, z, power, reach;
+	int embers;
 	float vis[MAXH + 2][MAXW + 2];		/* which squares it sees */
 } fire[MAXFIRE];
 static int nfire;
@@ -1362,6 +1798,7 @@ static void add_fire(int cx, int cy, float x, float y, float z, float power,
 	f->x = x; f->y = y; f->z = z;
 	f->power = power;
 	f->reach = reach;
+	f->embers = 1;
 	memset(f->vis, 0, sizeof f->vis);
 	for (j = 0; j < MH; j++)
 		for (i = 0; i < MW; i++)
@@ -1461,6 +1898,13 @@ static void setup_light(void)
 		for (x = 0; x < MW && nfire < MAXFIRE; x++)
 			if (sconce[y][x])
 				add_fire(x, y + 1, x + 0.5f, y + 1.12f, 0.42f, 2.6f, 6.5f);
+	/* the town's lamps, at night */
+	if (V.town && V.night)
+		for (i = 0; i < nlamp && nfire < MAXFIRE; i++) {
+			add_fire(lamps[i].x, lamps[i].y, lamps[i].lx, lamps[i].ly + 0.02f,
+			    1.4f, 3.0f, 7.0f);
+			fire[nfire - 1].embers = 0;
+		}
 	/* the sun by day, the moon by night, low in the west-south-west */
 	has_sun = V.town;
 	sunx = -0.62f; suny = 0.30f; sunz = 0.72f;
@@ -1636,6 +2080,8 @@ static void build(void)
 
 	memset(knd, K_VOID, (size_t)bw * bh);
 	memset(emi, 0, (size_t)bw * bh * 3);
+	memset(occ, 0, (size_t)bw * bh);
+	plan_props();
 	for (y = 0; y < MH; y++)
 		for (x = 0; x < MW; x++) {
 			int t = ct[y][x];
@@ -1652,6 +2098,7 @@ static void build(void)
 		for (x = 0; x < MW; x++)
 			if (is_sprite(ct[y][x]))
 				contact_shadow(x, y, ct[y][x]);
+		draw_props(y);
 	}
 	for (x = 0; x < MW; x++)
 		if (blk(x, MH - 1))
@@ -1659,8 +2106,10 @@ static void build(void)
 	setup_light();
 	if (has_torch)
 		cast_shadows(shT, 1, tlx, tly, tlz, 0.75f);
-	if (has_sun)
+	if (has_sun) {
 		cast_shadows(shS, 0, sunx, suny, sunz, 0.7f);
+		tree_shadows(shS, sunx, suny, sunz);
+	}
 	bake_light();
 }
 
@@ -1880,6 +2329,24 @@ static void particles(float t)
 		if (l < 0.02f) continue;
 		splat(px * T, (py - pz) * T, l * 0.9f, l * 0.75f, l * 0.55f, hf(i, 4, 161) < 0.3f);
 	}
+	/* fireflies over the grass and in the woods, on summer nights */
+	if (V.town && V.night)
+		for (i = 0; i < MW * MH / 10; i++) {
+			float px = hf(i, 0, 401) * MW, py = hf(i, 1, 401) * MH;
+			float ph = hf(i, 2, 401) * 6.28f, pz, b;
+			int cx, cy;
+			px += sinf(t * 0.31f + ph) * 0.7f + sinf(t * 0.9f + ph * 2) * 0.15f;
+			py += cosf(t * 0.23f + ph * 1.7f) * 0.5f;
+			pz = 0.25f + 0.2f * sinf(t * 0.5f + ph);
+			cx = (int)px; cy = (int)py;
+			if (cx < 0 || cy < 0 || cx >= MW || cy >= MH || blk(cx, cy) ||
+			    !known(cx, cy))
+				continue;
+			b = sinf(t * (0.8f + hf(i, 3, 401)) + ph);
+			b = b > 0.3f ? (b - 0.3f) * 3.5f : 0;
+			if (b <= 0) continue;
+			splat(px * T, (py - pz) * T, b * 0.55f, b * 0.95f, b * 0.25f, 1);
+		}
 	/* embers from the torch */
 	if (has_torch)
 		for (i = 0; i < 16; i++) {
@@ -1893,6 +2360,7 @@ static void particles(float t)
 	/* sparks from the sconces */
 	for (i = has_torch; i < nfire; i++) {
 		int e;
+		if (!fire[i].embers) continue;
 		for (e = 0; e < 5; e++) {
 			float life = 1.3f + hf(i, e, 175) * 0.8f;
 			float ph = fmodf(t / life + hf(e, i, 176), 1);
@@ -2291,6 +2759,7 @@ static void frame_sprite(int x, int y, int t, float tm, float fl)
 					int px = sx + i * sp + si, py = sy + j * sp + sj;
 					float *o;
 					if (px < 0 || py < 0 || px >= bw || py >= bh) continue;
+					if (occ[(size_t)py * bw + px] > y + 1) continue;
 					o = &hdr[3 * ((size_t)py * bw + px)];
 					o[0] = col3[0]; o[1] = col3[1]; o[2] = col3[2];
 				}
@@ -2375,6 +2844,11 @@ void hd_render(uint32_t *out, int stride, const struct hd_frame *fr,
 			chgt[y][x] = 0;
 			if (is_block(ct[y][x]))
 				chgt[y][x] = c == T_RUBBLE ? 0.3f : 0.6f;
+			if (V.town && ct[y][x] == T_UNKNOWN) {
+				int wx = x + V.wx0, wy = y + V.wy0;
+				if (wx < 0 || wy < 0 || wx >= V.ww || wy >= V.wh)
+					ct[y][x] = CT_FOREST;
+			}
 		}
 	label_buildings();
 	place_sconces();

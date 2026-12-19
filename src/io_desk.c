@@ -201,6 +201,83 @@ int n, w;
 	dst[w] = 0;
 }
 
+/* the town's roads, for the HD-2D look: a road between the two rows
+ * of shops, and a path from each shop's door to it */
+static unsigned char road[MAX_HEIGHT][MAX_WIDTH];
+static int road_w, road_h;
+static long road_turn = -1;
+
+static int open_sq(y, x)
+int y, x;
+{
+	return (y > 0 && x > 0 && y < cur_height - 1 && x < cur_width - 1 &&
+	    cave[y][x].fval < MIN_CLOSED_SPACE);
+}
+
+static void make_roads()
+{
+	static short qy[MAX_HEIGHT * MAX_WIDTH], qx[MAX_HEIGHT * MAX_WIDTH];
+	static short from[MAX_HEIGHT][MAX_WIDTH];
+	int y, x, r0, h, t, d, k;
+	static int dy[4] = { 1, -1, 0, 0 }, dx[4] = { 0, 0, 1, -1 };
+
+	if (road_turn == turn && road_w == cur_width && road_h == cur_height)
+		return;
+	road_turn = turn;
+	road_w = cur_width;
+	road_h = cur_height;
+	memset(road, 0, sizeof road);
+	if (dun_level != 0)
+		return;
+	r0 = cur_height / 2 - 1;
+	for (y = r0; y <= r0 + 1; y++)
+		for (x = 1; x < cur_width - 1; x++)
+			if (open_sq(y, x))
+				road[y][x] = 1;
+	for (y = 1; y < cur_height - 1; y++)
+		for (x = 1; x < cur_width - 1; x++) {
+			register cave_type *c = &cave[y][x];
+			int sy = -1, sx = -1;
+			if (c->tptr == 0 || t_list[c->tptr].tval != TV_STORE_DOOR)
+				continue;
+			road[y][x] = 2;
+			/* the open square outside the door */
+			for (d = 0; d < 4; d++)
+				if (open_sq(y + dy[d], x + dx[d]) &&
+				    cave[y + dy[d]][x + dx[d]].tptr == 0) {
+					sy = y + dy[d]; sx = x + dx[d];
+					break;
+				}
+			if (sy < 0)
+				continue;
+			/* the shortest way from there to the road */
+			memset(from, -1, sizeof from);
+			h = t = 0;
+			qy[t] = sy; qx[t++] = sx;
+			from[sy][sx] = 4;
+			while (h < t) {
+				int cy = qy[h], cx = qx[h++];
+				if (road[cy][cx] == 1) {
+					while (from[cy][cx] != 4) {
+						k = from[cy][cx];
+						road[cy][cx] = 1;
+						cy -= dy[k]; cx -= dx[k];
+					}
+					road[cy][cx] = 1;
+					break;
+				}
+				/* straight on first, so paths run in lines */
+				for (k = 0; k < 4; k++) {
+					int ny = cy + dy[k], nx = cx + dx[k];
+					if (!open_sq(ny, nx) || from[ny][nx] >= 0)
+						continue;
+					from[ny][nx] = k;
+					qy[t] = ny; qx[t++] = nx;
+				}
+			}
+		}
+}
+
 /* what is known about the dungeon square at screen row r, column c,
  * for the HD-2D look */
 static int cellflags(r, c)
@@ -217,6 +294,8 @@ int r, c;
 	if (p->tl) f |= HD_TL;
 	if (p->fm) f |= HD_FM;
 	if (p->lr) f |= HD_ROOM;
+	if (dun_level == 0 && road[y][x])
+		f |= HD_ROAD;
 	return (f);
 }
 
@@ -309,6 +388,7 @@ void io_repaint(void)
 			gx_tile(x, y, k < 0 ? T_UNKNOWN : k);
 		}
 	/* the HD look sees a little round the map: what Umoria shows there */
+	make_roads();
 	{
 		int ml, mt, mr, mb, r, c, wy, wx;
 
