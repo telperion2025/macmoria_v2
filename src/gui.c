@@ -1264,6 +1264,17 @@ static int click(SDL_MouseButtonEvent *e)
 
 static int n_click;
 
+/* while a batch of waiting events is handled, draw once at the end, not
+ * after each one: the HD look takes a while to draw, and the mouse sends
+ * dozens of movements a second */
+static int batching;
+
+static void present(void)
+{
+	if (!batching)
+		gx_present();
+}
+
 /* the mouse wheel: up shows older messages under the message line,
  * down comes back; 0 (a key or click) returns to the newest */
 static void scroll_messages(int dy)
@@ -1278,7 +1289,7 @@ static void scroll_messages(int dy)
 		return;
 	io_msg_back = b;
 	io_repaint();
-	gx_present();
+	present();
 }
 
 /* handle one event; returns 1 if the player gave the game input */
@@ -1301,7 +1312,7 @@ static int event(SDL_Event *e)
 			pm.hot = pm_item(mouse_x, mouse_y);
 		if (info[0] && !tr_on)
 			info[0] = 0;
-		gx_present();
+		present();
 		return 0;
 	case SDL_MOUSEWHEEL:
 		if (e->wheel.y != 0)	/* not sideways or tiny trackpad moves */
@@ -1315,10 +1326,10 @@ static int event(SDL_Event *e)
 				return 1;
 		}
 		n_click = click(&e->button);
-		gx_present();
+		present();
 		return n_click;
 	case SDL_WINDOWEVENT:
-		gx_present();
+		present();
 		return 0;
 	}
 	return 0;
@@ -1579,8 +1590,10 @@ int gui_getkey(void)
 		    c == CX_TEXT || c == CX_PAGE))
 			pend_on = 0;	/* the game is asking something else */
 		if (tr_on && context() == CX_CMD) {
+			batching = 1;	/* the step drawn by the game */
 			while (SDL_PollEvent(&e))
 				event(&e);
+			batching = 0;
 			if (tr_on && !quitting && kq_head == kq_tail)
 				travel_next();
 			continue;
@@ -1590,13 +1603,18 @@ int gui_getkey(void)
 		gx_present();
 		if (scripted())
 			script_step();
-		else if (gx_animating()) {
-			/* the torch flickers and the dust drifts: draw again
-			 * about 30 times a second while waiting */
-			if (SDL_WaitEventTimeout(&e, 33))
-				event(&e);
-		} else if (SDL_WaitEvent(&e))
+		/* the torch flickers and the dust drifts: draw again about
+		 * 30 times a second while waiting */
+		else if (gx_animating() ? SDL_WaitEventTimeout(&e, 33) :
+		    SDL_WaitEvent(&e)) {
+			/* this event and any others waiting, then draw once
+			 * (above); stop at a key, so the game sees it first */
+			batching = 1;
 			event(&e);
+			while (!quitting && kq_head == kq_tail && SDL_PollEvent(&e))
+				event(&e);
+			batching = 0;
+		}
 	}
 }
 
@@ -1609,6 +1627,7 @@ int gui_poll(void)
 
 	if (scripted())
 		return 0;
+	batching = 1;		/* drawn below, at most every 50 ms */
 	while (SDL_PollEvent(&e)) {
 		if (e.type == SDL_KEYDOWN || e.type == SDL_MOUSEBUTTONDOWN ||
 		    e.type == SDL_QUIT) {
@@ -1618,6 +1637,7 @@ int gui_poll(void)
 		} else
 			event(&e);
 	}
+	batching = 0;
 	if (got)
 		clear_queue();
 	/* keep the window live during long rests */

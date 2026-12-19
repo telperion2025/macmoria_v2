@@ -129,7 +129,9 @@ void gx_look(void)
 	gx_present();
 }
 
-/* is the picture moving (flicker, dust), so worth drawing again? */
+/* is the picture moving (flicker, dust), so worth drawing again? Not
+ * while the player is in another app: the window may be hidden behind
+ * it, and drawing the HD look costs a laptop's battery */
 int gx_animating(void)
 {
 	Uint32 f;
@@ -137,7 +139,8 @@ int gx_animating(void)
 	if (classic || win == NULL)
 		return 0;
 	f = SDL_GetWindowFlags(win);
-	return !(f & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN));
+	return !(f & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) &&
+	    (f & SDL_WINDOW_INPUT_FOCUS);
 }
 
 void gx_tint(void)
