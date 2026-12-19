@@ -8,8 +8,8 @@ letters are the palette below. Names are the tile names of tiles.h
 for creatures; 32 x 32 for things), and is then used as it is.
 
 The game draws sprites one art pixel to one of its pixels, so 16 x 16
-art is first enlarged: three times for creatures (they stand a square
-and a half tall) and twice for things, with the Scale2x/Scale3x rules,
+art is first enlarged: three times for the big monsters (capital
+letters, a square and a half tall) and twice for the rest, with the Scale2x/Scale3x rules,
 which round off diagonals without blurring. Then each sprite is given
 form: outlines are thinned to one pixel and tinted by what they
 outline, and every pixel gets one of five tones of its colour, from a
@@ -217,7 +217,8 @@ def build(sprites):
     for name, t, rows in sprites:
         g = [list(r) for r in rows]
         if len(rows) == 16:
-            g = scale3(g) if is_creature(name) else scale2(g)
+            # big monsters (the capitals) three times, the rest twice
+            g = scale3(g) if name.startswith('M_') else scale2(g)
         res.append((name, t, form(g)))
     return res
 
