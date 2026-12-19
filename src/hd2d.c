@@ -1278,10 +1278,12 @@ static void draw_front(int x, int y, int t)
 /* ---------------------------------------------------------------- */
 /* sprites                                                           */
 
+#define SM	48		/* the largest sprite, art px */
 struct sprite {
-	unsigned char r[AP][AP], g[AP][AP], b[AP][AP], a[AP][AP];
-	signed char nx[AP][AP], ny[AP][AP];
-	unsigned char e[AP][AP];	/* glows */
+	unsigned char r[SM][SM], g[SM][SM], b[SM][SM], a[SM][SM];
+	signed char nx[SM][SM], ny[SM][SM];
+	unsigned char e[SM][SM];	/* glows */
+	int w, h;			/* its size */
 	int foot;			/* lowest opaque row */
 };
 static struct sprite spr[T_FLOOR];
@@ -1348,33 +1350,34 @@ static void base_colour(int t, float *c)
  * flat art reads as a rounded figure under the light */
 static void sprite_normals(struct sprite *s)
 {
-	float d[AP][AP];
-	int i, j, it;
+	float d[SM][SM];
+	int i, j, it, W = s->w, H = s->h, n = W > 16 ? 7 : 4;
+	float k = W > 16 ? 26 : 40;
 
-	for (j = 0; j < AP; j++)
-		for (i = 0; i < AP; i++)
-			d[j][i] = s->a[j][i] ? 9 : 0;
-	for (it = 0; it < 4; it++)
-		for (j = 0; j < AP; j++)
-			for (i = 0; i < AP; i++) {
+	for (j = 0; j < H; j++)
+		for (i = 0; i < W; i++)
+			d[j][i] = s->a[j][i] ? 99 : 0;
+	for (it = 0; it < n; it++)
+		for (j = 0; j < H; j++)
+			for (i = 0; i < W; i++) {
 				float m = d[j][i];
 				if (m == 0) continue;
 				m = fminf(m, (i > 0 ? d[j][i - 1] : 0) + 1);
-				m = fminf(m, (i < AP - 1 ? d[j][i + 1] : 0) + 1);
+				m = fminf(m, (i < W - 1 ? d[j][i + 1] : 0) + 1);
 				m = fminf(m, (j > 0 ? d[j - 1][i] : 0) + 1);
-				m = fminf(m, (j < AP - 1 ? d[j + 1][i] : 0) + 1);
+				m = fminf(m, (j < H - 1 ? d[j + 1][i] : 0) + 1);
 				d[j][i] = m;
 			}
-	for (j = 0; j < AP; j++)
-		for (i = 0; i < AP; i++) {
-			float l = i > 0 ? d[j][i - 1] : 0, r = i < AP - 1 ? d[j][i + 1] : 0;
-			float u = j > 0 ? d[j - 1][i] : 0, w = j < AP - 1 ? d[j + 1][i] : 0;
-			s->nx[j][i] = (signed char)clampf((l - r) * 40, -127, 127);
-			s->ny[j][i] = (signed char)clampf((u - w) * 40, -127, 127);
+	for (j = 0; j < H; j++)
+		for (i = 0; i < W; i++) {
+			float l = i > 0 ? d[j][i - 1] : 0, r = i < W - 1 ? d[j][i + 1] : 0;
+			float u = j > 0 ? d[j - 1][i] : 0, w = j < H - 1 ? d[j + 1][i] : 0;
+			s->nx[j][i] = (signed char)clampf((l - r) * k, -127, 127);
+			s->ny[j][i] = (signed char)clampf((u - w) * k, -127, 127);
 		}
 	s->foot = 0;
-	for (j = 0; j < AP; j++)
-		for (i = 0; i < AP; i++)
+	for (j = 0; j < H; j++)
+		for (i = 0; i < W; i++)
 			if (s->a[j][i])
 				s->foot = j;
 }
@@ -1413,6 +1416,7 @@ static void colourise(int t, struct sprite *s)
 		}
 	}
 	memset(s, 0, sizeof *s);
+	s->w = s->h = AP;
 	for (j = 0; j < AP; j++)
 		for (i = 0; i < AP; i++) {
 			float m = 0;
@@ -1452,7 +1456,28 @@ static void colourise(int t, struct sprite *s)
 	sprite_normals(s);
 }
 
-/* a hand-drawn sprite from hd_sprites.c */
+/* a pixel of the drawn sprites: palette colour c in tone k (see
+ * tools/hdsprites.py, which must agree) */
+static void tone_rgb(const struct hd_palette *p, int k, unsigned char *o)
+{
+	static const float f[6] = { 0.42f, 0.62f, 0.80f, 1.0f, 1.15f, 1.32f };
+	float r = p->r, g = p->g, b = p->b, m = f[k];
+
+	if (k == 0) {			/* outline: dark, toward violet */
+		r = r * 0.30f + 14; g = g * 0.26f + 10; b = b * 0.32f + 22;
+	} else if (m < 1) {		/* shadows go cool */
+		r *= m * 0.94f; g *= m * 0.97f; b = b * m * 1.08f + 6;
+	} else if (k == 5) {		/* highlights warm */
+		r = r * m + 18; g = g * m + 14; b = b * m + 4;
+	} else {
+		r *= m; g *= m; b *= m;
+	}
+	o[0] = (unsigned char)clampf(r, 0, 255);
+	o[1] = (unsigned char)clampf(g, 0, 255);
+	o[2] = (unsigned char)clampf(b, 0, 255);
+}
+
+/* a drawn sprite from hd_sprites.c */
 static void from_art(const struct hd_art *art, struct sprite *s)
 {
 	int i, j, k;
@@ -1461,17 +1486,24 @@ static void from_art(const struct hd_art *art, struct sprite *s)
 	    art->tile == T_RING || art->tile == T_AMULET;
 
 	memset(s, 0, sizeof *s);
-	for (j = 0; j < AP; j++)
-		for (i = 0; i < AP; i++) {
-			int ch = art->rows[j][i];
+	s->w = art->w < SM ? art->w : SM;
+	s->h = art->h < SM ? art->h : SM;
+	for (j = 0; j < s->h; j++)
+		for (i = 0; i < s->w; i++) {
+			const char *q = art->px + 2 * ((size_t)j * art->w + i);
+			int ch = q[0], tn = q[1] - '0';
+			unsigned char c[3];
 			if (ch == '.' || ch == 0) continue;
 			for (k = 0; hd_palette[k].c && hd_palette[k].c != ch; k++)
 				;
 			if (!hd_palette[k].c) continue;
-			s->r[j][i] = hd_palette[k].r;
-			s->g[j][i] = hd_palette[k].g;
-			s->b[j][i] = hd_palette[k].b;
+			if (tn < 0 || tn > 5) tn = 3;
+			tone_rgb(&hd_palette[k], tn, c);
+			s->r[j][i] = c[0];
+			s->g[j][i] = c[1];
+			s->b[j][i] = c[2];
 			s->a[j][i] = 255;
+			if (tn == 0) continue;
 			switch (hd_palette[k].glow) {
 			case 1: s->e[j][i] = 5; break;	/* eyes */
 			case 2: s->e[j][i] = 3; break;	/* flame */
@@ -1499,7 +1531,9 @@ static void init_sprites(void)
  * half tall, things on the floor are drawn at the tiles' scale */
 static int sprite_px(int t)
 {
-	return t < T_PLAYER ? KS : (KS * 3 + 1) / 2;
+	int want = t < T_PLAYER ? AP * KS : AP * KS * 3 / 2, w = spr[t].w;
+
+	return w > 0 && want / w > 0 ? want / w : 1;
 }
 
 /* the top left of a sprite, in screen pixels */
@@ -1507,7 +1541,7 @@ static void sprite_origin(int x, int y, int t, int *sx, int *sy)
 {
 	int sp = sprite_px(t);
 
-	*sx = x * T + T / 2 - AP * sp / 2;
+	*sx = x * T + T / 2 - spr[t].w * sp / 2;
 	*sy = (y + 1) * T - (t < T_PLAYER ? 3 : 2) * KS - (spr[t].foot + 1) * sp;
 }
 
@@ -2126,13 +2160,13 @@ static void cast_shadows(float *buf, int point, float lx, float ly, float lz,
 			s = &spr[t];
 			fy = y + 0.82f;
 			fx = (float)sprite_px(t) / T;
-			for (j = 0; j < AP; j++)
-				for (i = 0; i < AP; i++) {
+			for (j = 0; j < s->h; j++)
+				for (i = 0; i < s->w; i++) {
 					float z, px, py, sx, sy, f, dx, dy;
 					int ax, ay;
 					if (!s->a[j][i] || s->e[j][i] >= 3) continue;
 					z = (s->foot + 1 - j) * fx;
-					px = x + 0.5f + (i + 0.5f - AP / 2) * fx;
+					px = x + 0.5f + (i + 0.5f - s->w / 2) * fx;
 					py = fy;
 					if (point) {
 						if (z >= lz * 0.92f) z = lz * 0.92f;
@@ -2878,8 +2912,8 @@ static void frame_sprite(int x, int y, int t, float tm, float fl)
 	} else if (t == T_GOLD || t == T_GEM || t == T_m_coins) {
 		;
 	}
-	for (j = 0; j < AP; j++)
-		for (i = 0; i < AP; i++) {
+	for (j = 0; j < s->h; j++)
+		for (i = 0; i < s->w; i++) {
 			float N[3], P[3], A[3], base[3], fire3[3], E[3] = { 0, 0, 0 };
 			float l, col3[3];
 			int e = s->e[j][i];
@@ -2900,7 +2934,7 @@ static void frame_sprite(int x, int y, int t, float tm, float fl)
 			light_at(K_SPRITE, N, P, x + 0.5f, y + 0.6f, A, 1, 0.25f,
 			    base, fire3);
 			if (e == 1) {
-				float tw = sinf(tm * 2.3f + i * 0.7f + j * 1.3f + ph);
+				float tw = sinf(tm * 2.3f + (i * 0.7f + j * 1.3f) * 16 / s->w + ph);
 				float m = tw > 0.6f ? 0.5f + (tw - 0.6f) * 6 : 0.5f;
 				E[0] = A[0] * 0.8f * m; E[1] = A[1] * 0.8f * m; E[2] = A[2] * 0.8f * m;
 			} else if (e == 5) {

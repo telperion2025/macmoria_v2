@@ -60,7 +60,7 @@ void hd_cellpos(int mapw, int maph, int tile, int tx, int ty, int *px, int *py);
 
 /* the colour sprites (hd_sprites.c, made by tools/hdsprites.py) */
 struct hd_palette { char c; unsigned char r, g, b, glow; };
-struct hd_art { int tile; const char *rows[16]; };
+struct hd_art { int tile, w, h; const char *px; };	/* 2 chars a pixel */
 extern const struct hd_palette hd_palette[];
 extern const struct hd_art hd_art[];
 
