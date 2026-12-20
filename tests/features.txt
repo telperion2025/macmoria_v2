@@ -14,6 +14,8 @@ keys \e
 keys d
 keys a
 keys y
+# (the list opened by itself, so "Dropped..." waits for a key: -more-)
+keys \e
 key Right
 key Down
 clickobj item right

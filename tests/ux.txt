@@ -1,0 +1,28 @@
+# Friendlier controls (run from smoke.sh with a new character,
+# MACMORIA_WELCOME and MACMORIA_TRACE): the quick guide at the start,
+# the toolbar's tips, clicking an item in the inventory to use it, the
+# item list that opens by itself, and Down > walking to the stairs.
+keys \r
+click 100 530
+keys m
+key Escape
+click 120 530
+keys Guide\r
+keys \e
+shot shot-23-welcome.pgm
+click 400 300
+move 510 838
+shot shot-24-tip.pgm
+keys i
+click 400 48
+shot shot-25-itemmenu.pgm
+menu 0
+click 510 838
+shot shot-26-eatlist.pgm
+keys \e
+key F8
+move 120 120
+shot shot-27-classicway.pgm
+key F8
+click 327 864
+shot shot-28-down.pgm
