@@ -110,6 +110,10 @@ void gx_hdcell(int x, int y, int tile, int flags);	/* x from -ml */
 int gx_pick(int px, int py, int *tx, int *ty);	/* canvas -> map square */
 void gx_cellpos(int tx, int ty, int *px, int *py);	/* its middle */
 void gx_hover(int tx, int ty);		/* the square under the mouse */
+void gx_trail(int tx, int ty);		/* a dot on the way a walk would go */
+void gx_dim(int x, int y, int w, int h);	/* grey out: a button that's off */
+extern int gx_welcomed;			/* the quick guide has been shown */
+void gx_welcome_seen(void);
 void gx_view(const struct hd_view *v);
 void gx_stats(int chp, int mhp, int cmana, int mmana);	/* for the HD look's bars */
 void gx_look(void);
