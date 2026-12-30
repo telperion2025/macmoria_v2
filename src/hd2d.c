@@ -3004,6 +3004,45 @@ static void hover_outline(uint32_t *out, int stride, int hx, int hy, float tm)
 	}
 }
 
+/* the way a click would walk: gold dots with a dark rim on the ground,
+ * a gentle pulse running along them towards the target */
+static void trail_dots(uint32_t *out, int stride, const struct hd_frame *fr,
+    float tm)
+{
+	int k, dx, dy, r = TO >= 48 ? 4 : 3;
+
+	for (k = 0; k < fr->ntrail; k++) {
+		float cx, cy, a = 0.8f + 0.2f * sinf(tm * 5 - k * 0.6f);
+
+		s2o(&CAM, (fr->trail[2 * k] + fr->ml + 0.5f) * G,
+		    (fr->trail[2 * k + 1] + fr->mt + 0.5f) * G, &cx, &cy);
+		for (dy = -r - 1; dy <= r + 1; dy++)
+			for (dx = -r - 1; dx <= r + 1; dx++) {
+				int X = (int)cx + dx, Y = (int)cy + dy, rr, g, b;
+				int d2 = dx * dx + dy * dy;
+				float w, tr, tg, tb;
+				uint32_t p;
+
+				if (X < 0 || Y < 0 || X >= ow || Y >= oh)
+					continue;
+				if (d2 > (r + 1) * (r + 1))
+					continue;
+				if (d2 > r * r) {	/* the rim */
+					w = 0.55f; tr = 30; tg = 20; tb = 10;
+				} else {
+					w = a; tr = 255; tg = 226;
+					tb = d2 <= 1 ? 200 : 120;
+				}
+				p = out[(size_t)Y * stride + X];
+				rr = (int)mixf((float)(p >> 16 & 255), tr, w);
+				g = (int)mixf((float)(p >> 8 & 255), tg, w);
+				b = (int)mixf((float)(p & 255), tb, w);
+				out[(size_t)Y * stride + X] =
+				    0xFF000000u | rr << 16 | g << 8 | b;
+			}
+	}
+}
+
 void hd_render(uint32_t *out, int stride, const struct hd_frame *fr,
     const struct hd_view *v)
 {
@@ -3065,6 +3104,7 @@ void hd_render(uint32_t *out, int stride, const struct hd_frame *fr,
 	} else
 		focus_row = oh * 0.5f;
 	post(out, stride);
+	trail_dots(out, stride, fr, t);
 	if (fr->hover_x >= 0 && fr->hover_y >= 0)
 		hover_outline(out, stride, fr->hover_x + fr->ml,
 		    fr->hover_y + fr->mt, t);

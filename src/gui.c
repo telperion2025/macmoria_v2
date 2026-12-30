@@ -16,17 +16,24 @@
  *              changes the phosphor (white, green, amber); F8 or
  *              Ctrl/Cmd+Shift+L switches between the HD-2D look and
  *              the classic C900 screen
- *   map        hover to describe a square; left-click to walk there
- *              (doors are opened on the way, monsters attacked when
- *              adjacent); right-click for a menu of actions; when the
- *              game asks for a direction, click the square
+ *   map        hover to describe a square and see the way a walk
+ *              there would take; left-click to walk there (doors are
+ *              opened on the way, monsters attacked when adjacent);
+ *              right-click for a menu of actions; when the game asks
+ *              for a direction, click the square
  *   level map  on the M map, click a place to walk there
  *   messages   the mouse wheel scrolls back through older messages
  *   menus      hover and click a line such as "a) a Ration of Food",
- *              or use Up/Down and Enter
- *   toolbar    buttons for the common commands, which change to
+ *              or use Up/Down and Enter; "which item?" questions show
+ *              their list at once
+ *   items      in the inventory, click an item for a menu of what can
+ *              be done with it (eat, read, wear, drop...)
+ *   toolbar    buttons for the common commands, with a tip for each,
+ *              greyed out when they can't be used; they change to
  *              Yes/No, More, Close and so on when the game is asking
- *              something
+ *              something. Up and Down walk to known stairs first.
+ *   guide      a card on playing with the mouse, at the start of the
+ *              first game and from Help or F1
  *
  * Copyright (C) 2026; GPL-3.0-or-later, like the Umoria sources.
  */
@@ -267,7 +274,12 @@ static void describe(int y, int x, char *out, int n)
 	switch (c->fval) {
 	case MAGMA_WALL:	snprintf(out, n, "A magma vein."); break;
 	case QUARTZ_WALL:	snprintf(out, n, "A quartz vein."); break;
-	case BOUNDARY_WALL:	snprintf(out, n, "Permanent rock."); break;
+	case BOUNDARY_WALL:
+		snprintf(out, n, dun_level == 0 && y > 0 && x > 0 &&
+		    y < cur_height - 1 && x < cur_width - 1 ?
+		    "A shop. Click its door to walk in." :
+		    dun_level == 0 ? "The town wall." : "Permanent rock.");
+		break;
 	case GRANITE_WALL:	snprintf(out, n, "A granite wall."); break;
 	default:		snprintf(out, n, "The floor."); break;
 	}
@@ -280,6 +292,7 @@ static int tr_on, tr_y, tr_x;		/* the target */
 static int tr_py, tr_px, tr_moved;	/* where the last step started */
 static int tr_mons, tr_msg;		/* monsters seen, messages so far */
 static int tr_nopick;			/* step with '-': leave items lie */
+static int tr_then;			/* a key to send on arrival ('>') */
 static char tr_msgtext[VTYPESIZ];
 static short dist[MAX_HEIGHT][MAX_WIDTH];
 
@@ -316,11 +329,36 @@ static int clickrel_ok(int y, int x)
 	    passable(y, x) && reach[y][x] && !avoid(y, x);
 }
 
+/* after path_step()'s search: the step from y, x down the distances
+ * towards ty, tx (to a square nearer than cur), or 0. Of the equal ones,
+ * the one that heads most straight for the target, so a walk across an
+ * open room goes in a line rather than a zigzag */
+static int next_step(int y, int x, int ty, int tx, int cur)
+{
+	int d, ny, nx, best = 0, bd = cur, be = 1 << 30, e;
+
+	for (d = 1; d <= 9; d++) {
+		if (d == 5)
+			continue;
+		ny = y + ddy[d]; nx = x + ddx[d];
+		if (ny < 0 || nx < 0 || ny >= cur_height || nx >= cur_width)
+			continue;
+		e = (ty - ny) * (ty - ny) + (tx - nx) * (tx - nx);
+		if (dist[ny][nx] < bd || (dist[ny][nx] == bd && bd < cur &&
+		    e < be)) {
+			bd = dist[ny][nx];
+			be = e;
+			best = d;
+		}
+	}
+	return bd < cur ? best : 0;
+}
+
 /* the first step from the player towards y, x, or 0 */
 static int path_step(int ty, int tx)
 {
 	static int qy[MAX_HEIGHT * MAX_WIDTH], qx[MAX_HEIGHT * MAX_WIDTH];
-	int h = 0, t = 0, d, y, x, ny, nx, best = 0, bd = 32767;
+	int h = 0, t = 0, d, y, x, ny, nx;
 
 	for (y = 0; y < cur_height; y++)
 		for (x = 0; x < cur_width; x++)
@@ -346,18 +384,27 @@ static int path_step(int ty, int tx)
 			qy[t] = ny; qx[t++] = nx;
 		}
 	}
-	for (d = 1; d <= 9; d++) {
-		if (d == 5)
-			continue;
-		ny = char_row + ddy[d]; nx = char_col + ddx[d];
-		if (ny < 0 || nx < 0 || ny >= cur_height || nx >= cur_width)
-			continue;
-		if (dist[ny][nx] < bd) {
-			bd = dist[ny][nx];
-			best = d;
-		}
+	return next_step(char_row, char_col, ty, tx, 32767);
+}
+
+/* the squares a walk to y, x would go through, from the player's next
+ * step to y, x, for showing the way under the mouse: how many (at most
+ * max), or -1 if there is no known way */
+static int walk_path(int ty, int tx, int *ys, int *xs, int max)
+{
+	int y = char_row, x = char_col, n = 0, d;
+
+	if (!path_step(ty, tx))
+		return -1;
+	while (!(y == ty && x == tx) && n < max) {
+		d = next_step(y, x, ty, tx, y == char_row && x == char_col ?
+		    32767 : dist[y][x]);
+		if (d == 0)
+			break;
+		y += ddy[d]; x += ddx[d];
+		ys[n] = y; xs[n++] = x;
 	}
-	return bd < 32767 ? best : 0;
+	return n;
 }
 
 static char info[GX_W_MAX / 8 + 1];
@@ -373,6 +420,9 @@ static void travel_stop(const char *why)
 	tr_on = 0;
 	if (why)
 		snprintf(info, sizeof info, "%s", why);
+	else if (tr_then && char_row == tr_y && char_col == tr_x)
+		push(tr_then);
+	tr_then = 0;
 }
 
 static void travel_start(int y, int x)
@@ -381,6 +431,7 @@ static void travel_start(int y, int x)
 	tr_y = y; tr_x = x;
 	tr_py = -1; tr_px = -1; tr_moved = 0;
 	tr_nopick = 0;
+	tr_then = 0;
 	tr_mons = visible_monsters();
 	tr_msg = last_msg;
 	snprintf(tr_msgtext, sizeof tr_msgtext, "%s", old_msg[last_msg]);
@@ -515,6 +566,40 @@ static void find_reach(void)
 	}
 }
 
+/* the nearest square holding tval t that a walk could reach, by the
+ * same search as find_reach(): 1 with y, x set, or 0 */
+static int find_nearest(int t, int *ty, int *tx)
+{
+	static int qy[MAX_HEIGHT * MAX_WIDTH], qx[MAX_HEIGHT * MAX_WIDTH];
+	int h = 0, n = 0, d, y, x, ny, nx;
+
+	memset(reach, 0, sizeof reach);
+	reach[char_row][char_col] = 1;
+	qy[n] = char_row; qx[n++] = char_col;
+	while (h < n) {
+		y = qy[h]; x = qx[h++];
+		for (d = 1; d <= 9; d++) {
+			if (d == 5)
+				continue;
+			ny = y + ddy[d]; nx = x + ddx[d];
+			if (ny < 0 || nx < 0 || ny >= cur_height ||
+			    nx >= cur_width || reach[ny][nx] ||
+			    !passable(ny, nx))
+				continue;
+			reach[ny][nx] = 1;
+			if (item_at(ny, nx) == t) {
+				*ty = ny;
+				*tx = nx;
+				return 1;
+			}
+			if (!avoid(ny, nx)) {
+				qy[n] = ny; qx[n++] = nx;
+			}
+		}
+	}
+	return 0;
+}
+
 /* the square to walk to for a click on square r, c of the map: that
  * square if a walk can end there; else, since the squares can be only
  * a few pixels across, stairs or a shop door next to it, or the nearest
@@ -607,6 +692,7 @@ static int lvmap_click(int px, int py)
 static int pm_target_y, pm_target_x;
 static struct {
 	int on, x, y, w, n, hot;
+	int page;		/* opened on a text page (the inventory) */
 	char label[PM_MAX][32];
 	char keys[PM_MAX][8];
 } pm;
@@ -717,6 +803,114 @@ static void rest_menu(int x, int y)
 	pm.y = y - (20 * pm.n + 4) - 2;
 	pm.hot = -1;
 	pm.on = 1;
+}
+
+/* the open text page is Umoria's inventory or equipment list, outside
+ * any "which one?" question (the 'i' and 'e' commands): 1 for the pack,
+ * 2 for what is worn, else 0 */
+static int item_page(void)
+{
+	char h[SCOLS + 1];
+	int r;
+
+	if (!io_pagemode || io_mapmode)
+		return 0;
+	for (r = 0; r < SROWS; r++)
+		if (strstr(io_row(r), "e/i/t/w/x/d/?/ESC:"))
+			break;
+	if (r == SROWS)
+		return 0;
+	snprintf(h, sizeof h, "%s", io_row(0));	/* io_row's buffer is shared */
+	if (!strncmp(h, "You are carrying", 16) ||
+	    !strncmp(h, "You could wield", 15))
+		return 1;
+	if (!strncmp(h, "You are using", 13))
+		return 2;
+	return 0;
+}
+
+static void pm_place(int x, int y)
+{
+	int i, w = 0;
+
+	for (i = 0; i < pm.n; i++)
+		if ((int)strlen(pm.label[i]) > w)
+			w = strlen(pm.label[i]);
+	pm.w = 8 * w + 16;
+	pm.x = x; pm.y = y;
+	if (pm.x + pm.w > GX_W)
+		pm.x = GX_W - pm.w;
+	if (pm.y + 20 * pm.n + 4 > GX_C900_H)
+		pm.y = GX_C900_H - 20 * pm.n - 4;
+	if (pm.y < 0)
+		pm.y = 0;
+	pm.hot = -1;
+	pm.on = 1;
+}
+
+/* an action on item letter c: leave the list, then the command and the
+ * item's letter, as a player would type them */
+static void pm_add_item(const char *label, int orig, int rogue, int c)
+{
+	char k[4];
+
+	k[0] = ESC;
+	k[1] = rogue_like_commands ? rogue : orig;
+	k[2] = c;
+	k[3] = 0;
+	pm_add(label, k);
+}
+
+/* a click on item letter c of the inventory (page 1) or equipment
+ * (page 2): a menu of what can be done with it */
+static void item_menu(int mx, int my, int page, int c)
+{
+	inven_type *o;
+	int i, t, cls = class[py.misc.pclass].spell;
+
+	memset(&pm, 0, sizeof pm);
+	if (page == 2) {	/* the n'th thing worn, as the list shows */
+		for (i = INVEN_WIELD, t = c - 'a'; i < INVEN_ARRAY_SIZE; i++)
+			if (inventory[i].tval != TV_NOTHING && t-- == 0)
+				break;
+		if (i == INVEN_ARRAY_SIZE)
+			return;
+		pm_add_item("Take off", 't', 'T', c);
+	} else {
+		if (c - 'a' < 0 || c - 'a' >= inven_ctr)
+			return;
+		o = &inventory[c - 'a'];
+		t = o->tval;
+		if (t == TV_FOOD)
+			pm_add_item("Eat", 'E', 'E', c);
+		if (t == TV_POTION1 || t == TV_POTION2)
+			pm_add_item("Quaff", 'q', 'q', c);
+		if (t == TV_SCROLL1 || t == TV_SCROLL2)
+			pm_add_item("Read", 'r', 'r', c);
+		if (t == TV_WAND)
+			pm_add_item("Aim", 'a', 'z', c);
+		if (t == TV_STAFF)
+			pm_add_item("Use", 'u', 'Z', c);
+		if (t == TV_MAGIC_BOOK && cls == MAGE)
+			pm_add_item("Cast a spell", 'm', 'm', c);
+		if (t == TV_PRAYER_BOOK && cls == PRIEST)
+			pm_add_item("Pray", 'p', 'p', c);
+		if ((t == TV_MAGIC_BOOK && cls == MAGE) ||
+		    (t == TV_PRAYER_BOOK && cls == PRIEST))
+			pm_add_item("Browse", 'b', 'P', c);
+		if (t == TV_LIGHT || (t >= TV_BOW && t <= TV_RING))
+			pm_add_item("Wear/Wield", 'w', 'w', c);
+		if (t == TV_FLASK)
+			pm_add_item("Fill your lamp", 'F', 'F', c);
+		if (t == TV_FLASK || t == TV_SPIKE || (t >= TV_SLING_AMMO &&
+		    t <= TV_ARROW) || t == TV_HAFTED || t == TV_SWORD ||
+		    t == TV_POLEARM)
+			pm_add_item("Fire/Throw", 'f', 't', c);
+		pm_add_item("Drop", 'd', 'd', c);
+		pm_add_item("Inscribe", '{', '{', c);
+	}
+	pm_place(mx, my);
+	pm.page = 1;
 }
 
 static int pm_item(int px, int py)
@@ -854,43 +1048,90 @@ static void choice_step(int delta)
 struct button {
 	const char *label;
 	const char *orig, *rogue;	/* keys to send */
+	const char *tip;		/* for the info line, on hover */
 };
 
+/* special keys on the toolbar, handled here rather than sent */
+#define BK_REST	"\001"		/* the Rest menu */
+#define BK_HELP	"\002"		/* the quick guide card */
+
 static const struct button cmd_buttons[] = {
-	{ "Inventory", "i", "i" },	{ "Equipment", "e", "e" },
-	{ "Wear/Wield", "w", "w" },	{ "Take off", "t", "T" },
-	{ "Drop", "d", "d" },		{ "Eat", "E", "E" },
-	{ "Quaff", "q", "q" },		{ "Read", "r", "r" },
-	{ "Cast", "m", "m" },		{ "Pray", "p", "p" },
-	{ "Fire/Throw", "f", "t" },
-	{ "Search", "s", "s" },		{ "Rest...", "\001", "\001" },
-	{ "Up <", "<", "<" },		{ "Down >", ">", ">" },
-	{ "Map", "M", "M" },		{ "Locate", "L", "W" },
-	{ "Character", "C", "C" },	{ "Messages", "\020", "\020" },
-	{ "Options", "=", "=" },	{ "Help", "?", "?" },
-	{ "Save+Quit", "\030", "\030" },
+	{ "Inventory", "i", "i", "what you carry. Click an item in the list to use it." },
+	{ "Equipment", "e", "e", "what you wear and wield. Click one to take it off." },
+	{ "Wear/Wield", "w", "w", "put on armour, a weapon, a light or jewellery." },
+	{ "Take off", "t", "T", "take off something you wear or wield." },
+	{ "Drop", "d", "d", "drop something on the floor." },
+	{ "Eat", "E", "E", "eat some food, before you grow weak with hunger." },
+	{ "Quaff", "q", "q", "drink a potion." },
+	{ "Read", "r", "r", "read a scroll. You need light to read." },
+	{ "Cast", "m", "m", "cast a spell from a magic book." },
+	{ "Pray", "p", "p", "pray from a holy book." },
+	{ "Fire/Throw", "f", "t", "fire a missile, or throw something, at a monster." },
+	{ "Search", "s", "s", "look around you for traps and secret doors." },
+	{ "Rest...", BK_REST, BK_REST, "rest to get back hit points and mana." },
+	{ "Up <", "<", "<", "go up a level. Walks to the nearest known up staircase first." },
+	{ "Down >", ">", ">", "go down a level. Walks to the nearest known down staircase first." },
+	{ "Map", "M", "M", "the whole level. Click a place on it to walk there." },
+	{ "Locate", "L", "W", "look around the level a screen at a time." },
+	{ "Character", "C", "C", "your character sheet." },
+	{ "Messages", "\020", "\020", "the last few messages again." },
+	{ "Options", "=", "=", "game options, such as the rogue-like key set." },
+	{ "Help", BK_HELP, BK_HELP, "how to play with the mouse. ? lists every key." },
+	{ "Save+Quit", "\030", "\030", "save your character and quit." },
 };
 
 static const struct button more_buttons[] = {
-	{ "More", " ", " " }, { "Escape", "\033", "\033" },
+	{ "More", " ", " ", "the next message." },
+	{ "Escape", "\033", "\033", "skip the rest of the messages." },
 };
 static const struct button yn_buttons[] = {
-	{ "Yes", "y", "y" }, { "No", "n", "n" }, { "Escape", "\033", "\033" },
+	{ "Yes", "y", "y", NULL }, { "No", "n", "n", NULL },
+	{ "Escape", "\033", "\033", NULL },
 };
 static const struct button dir_buttons[] = {
-	{ "Escape", "\033", "\033" },
+	{ "Escape", "\033", "\033", "never mind." },
 };
 static const struct button page_buttons[] = {
-	{ "Escape", "\033", "\033" }, { "Space", " ", " " },
-	{ "Enter", "\r", "\r" },
-};
-static const struct button other_buttons[] = {
-	{ "Show list", "*", "*" }, { "Escape", "\033", "\033" },
-	{ "Enter", "\r", "\r" }, { "Space", " ", " " },
+	{ "Escape", "\033", "\033", "close this page." },
+	{ "Space", " ", " ", "the next page, or close it." },
+	{ "Enter", "\r", "\r", NULL },
 };
 static const struct button text_buttons[] = {
-	{ "Enter", "\r", "\r" }, { "Escape", "\033", "\033" },
+	{ "Enter", "\r", "\r", NULL }, { "Escape", "\033", "\033", NULL },
 };
+
+/* "Which item?" prompts: the buttons depend on what the prompt offers */
+static const struct button b_list = { "Show list", "*", "*", "list the items you can choose." };
+static const struct button b_equip = { "Equipment", "/", "/", "choose from what you wear instead." };
+static const struct button b_inven = { "Inventory", "/", "/", "choose from your pack instead." };
+static const struct button other_rest[] = {
+	{ "Escape", "\033", "\033", "never mind." },
+	{ "Enter", "\r", "\r", NULL }, { "Space", " ", " ", NULL },
+};
+static struct button other_buttons[5];
+
+/* the prompt offers to list the items or spells ("* for inventory list") */
+static int offers_list(const char *m)
+{
+	return strstr(m, "* for inventory list") || strstr(m, "* to see") ||
+	    strstr(m, "* to list") || strstr(m, "*=List");
+}
+
+static int other_set(void)
+{
+	const char *m = io_row(0);
+	int n = 0, i;
+
+	if (offers_list(m))
+		other_buttons[n++] = b_list;
+	if (strstr(m, "/ for Equip"))
+		other_buttons[n++] = b_equip;
+	else if (strstr(m, "/ for Inven"))
+		other_buttons[n++] = b_inven;
+	for (i = 0; i < 3; i++)
+		other_buttons[n++] = other_rest[i];
+	return n;
+}
 
 static const struct button *buttons(int cx, int *n)
 {
@@ -902,9 +1143,28 @@ static const struct button *buttons(int cx, int *n)
 	case CX_DIR:	SET(dir_buttons);
 	case CX_PAGE:	SET(page_buttons);
 	case CX_TEXT:	SET(text_buttons);
-	default:	SET(other_buttons);
+	default:	*n = other_set(); return other_buttons;
 	}
 #undef SET
+}
+
+/* the key a button sends, for its tip: "E", "Ctrl-P" */
+static void key_name(const char *k, char *out, int n)
+{
+	if (!strcmp(k, BK_REST))
+		snprintf(out, n, "R");
+	else if (!strcmp(k, BK_HELP))
+		snprintf(out, n, "F1");
+	else if (k[0] == ESC)
+		snprintf(out, n, "Esc");
+	else if (k[0] == '\r')
+		snprintf(out, n, "Enter");
+	else if (k[0] == ' ')
+		snprintf(out, n, "Space");
+	else if ((unsigned char)k[0] < 32)
+		snprintf(out, n, "Ctrl-%c", k[0] + '@');
+	else
+		snprintf(out, n, "%s", k);
 }
 
 static int button_at(int px, int py, int n)
@@ -935,25 +1195,157 @@ static void hint(int cx, char *out, int n)
 			    "Any key closes the map.");
 			break;
 		}
+		if (item_page()) {
+			snprintf(out, n, "Click an item to see what you can do "
+			    "with it. Escape closes the list.");
+			break;
+		}
 		find_choices();
 		snprintf(out, n, nch ? "Click a choice, or press its letter. "
 		    "Arrow keys and Enter work too." :
 		    "Click or press a key to go on.");
 		break;
 	case CX_TEXT:	snprintf(out, n, "Type, then press Enter."); break;
-	default:	snprintf(out, n, "Choose with a letter, or Show list to pick with the mouse."); break;
+	default:
+		find_choices();
+		snprintf(out, n, nch ? "Click a choice, or press its letter. "
+		    "Escape if you change your mind." :
+		    "Choose with a letter, or Show list to pick with the mouse.");
+		break;
 	}
+}
+
+/* a toolbar button that can't do anything now (a warrior's Cast, Down
+ * with no known stairs): 1, and why in out */
+static int btn_off(const struct button *b, char *out, int n)
+{
+	int cls = class[py.misc.pclass].spell, t, y, x;
+
+	if (!strcmp(b->orig, "m") && cls != MAGE) {
+		snprintf(out, n, "A %s can't cast spells; mages, rangers and "
+		    "rogues can.", class[py.misc.pclass].title);
+		return 1;
+	}
+	if (!strcmp(b->orig, "p") && cls != PRIEST) {
+		snprintf(out, n, "A %s can't pray for spells; priests and "
+		    "paladins can.", class[py.misc.pclass].title);
+		return 1;
+	}
+	if (!strcmp(b->orig, "<") || !strcmp(b->orig, ">")) {
+		t = b->orig[0] == '<' ? TV_UP_STAIR : TV_DOWN_STAIR;
+		if (item_at(char_row, char_col) == t || find_nearest(t, &y, &x))
+			return 0;
+		snprintf(out, n, "You don't know of a way %s from here yet. "
+		    "Explore to find stairs.", t == TV_UP_STAIR ? "up" : "down");
+		return 1;
+	}
+	return 0;
+}
+
+/* the quick guide: shown over the map at the first command prompt of
+ * the first game, and by Help or F1 */
+static int card_on;		/* 1 the first time, 2 from Help */
+static int swallow_text;	/* the key that closed it: don't type it */
+
+static const char *const card_lines[] = {
+	"*How to play with the mouse",
+	"",
+	"Click a square to walk there. The path shows as dots",
+	"  as you point. A click on a monster next to you attacks.",
+	"Right-click a square, or yourself, for more actions:",
+	"  open, bash, tunnel, look, search, rest...",
+	"Click an item in your Inventory to eat, read, wear or",
+	"  drop it. When the game asks \"which item?\", click it.",
+	"The buttons below are the common commands. Point at one",
+	"  to see what it does. Down > walks to the stairs and",
+	"  goes down; Map shows the level, and a click there",
+	"  walks you across it.",
+	"Point at anything on the map to see what it is.",
+	"The mouse wheel shows older messages.",
+	"",
+	"Keys: arrows move, Shift+arrow runs. ? lists every",
+	"  command. F8 changes the look, Ctrl/Cmd +/- zooms.",
+	"",
+};
+
+static void draw_card(void)
+{
+	int n = sizeof card_lines / sizeof card_lines[0], i, w = 0, h, x, y;
+	const char *end = card_on == 2 ?
+	    "Press ? for every key, or click to close." :
+	    "Click or press a key to start. Help shows this again.";
+
+	for (i = 0; i < n; i++)
+		if ((int)strlen(card_lines[i]) > w)
+			w = strlen(card_lines[i]);
+	if ((int)strlen(end) > w)
+		w = strlen(end);
+	w = 8 * w + 40;
+	h = 20 * (n + 1) + 28;
+	x = (GX_MAP_PX_W - w) / 2;
+	y = (GX_MAP_PX_H - h) / 2;
+	if (x < 0)
+		x = 0;
+	if (y < 0)
+		y = 0;
+	gx_fill(x, y, w, h, 0);
+	gx_frame(x, y, w, h);
+	gx_frame(x + 3, y + 3, w - 6, h - 6);
+	for (i = 0; i < n; i++) {
+		const char *l = card_lines[i];
+		if (l[0] == '*')	/* the title, centred */
+			gx_text(x + (w - 8 * (int)strlen(l + 1)) / 2,
+			    y + 14 + 20 * i, l + 1, 0);
+		else
+			gx_text(x + 20, y + 14 + 20 * i, l, 0);
+	}
+	gx_text(x + (w - 8 * (int)strlen(end)) / 2, y + 14 + 20 * n, end, 1);
+}
+
+/* the way a click would walk, as dots on the map, when the mouse is
+ * over square y, x; 0 if there is no known way */
+static int show_way(int y, int x)
+{
+	static int ys[MAX_HEIGHT * 2], xs[MAX_HEIGHT * 2];
+	int n, i, ty, tx;
+
+	if (y >= char_row - 1 && y <= char_row + 1 && x >= char_col - 1 &&
+	    x <= char_col + 1)
+		return 1;		/* a step: nothing to show */
+	if (!known(y, x) && !monster_at(y, x))
+		return 1;
+	n = walk_path(y, x, ys, xs, sizeof ys / sizeof ys[0]);
+	if (n < 0)
+		return 0;
+	for (i = 0; i + 1 < n; i++) {	/* not the square itself */
+		tx = xs[i] - panel_col_prt - io_map_ox;
+		ty = ys[i] - panel_row_prt - io_map_oy;
+		if (tx >= 0 && ty >= 0 && tx < GX_MAPW && ty < GX_MAPH)
+			gx_trail(tx, ty);
+	}
+	return 1;
 }
 
 /* drawn over the C900 screen each time the canvas is shown */
 void gui_overlay(void)
 {
 	const struct button *b;
-	int cx = context(), n, i, x, y, hot, r, my, mx;
-	char line[GX_W_MAX / 8 + 1];
+	int cx = context(), n, i, x, y, hot, r, my, mx, way = 1;
+	char line[GX_W_MAX / 8 + 1], k[16];
 
-	if (pm.on && cx != CX_CMD)
+	if (pm.on && !(pm.page ? cx == CX_PAGE : cx == CX_CMD))
 		pm.on = 0;
+	if (card_on && cx != CX_CMD)
+		card_on = 0;
+
+	/* the map: the square under the mouse, and the way there */
+	if (!pm.on && !card_on && on_map(mouse_x, mouse_y, &my, &mx) &&
+	    (cx == CX_CMD || cx == CX_DIR)) {
+		gx_pick(mouse_x, mouse_y, &x, &y);
+		gx_hover(x, y);
+		if (cx == CX_CMD && !tr_on)
+			way = show_way(my, mx);
+	}
 
 	/* the toolbar strip */
 	gx_fill(0, GX_C900_H, GX_W, 2, 1);
@@ -963,35 +1355,47 @@ void gui_overlay(void)
 		info[0] = 0;
 	if (!info[0])
 		info_cx = -1;
+	b = buttons(cx, &n);
+	hot = card_on ? -1 : button_at(mouse_x, mouse_y, n);
 	if (info[0])
 		snprintf(line, sizeof line, "%s", info);
+	else if (tr_on)
+		snprintf(line, sizeof line, "Walking. Click or press a key "
+		    "to stop.");
 	else if (io_msg_back > 0)
 		snprintf(line, sizeof line, "Showing older messages (%d back). "
 		    "Scroll down, or press a key, to return.", io_msg_back);
-	else if (cx == CX_PAGE && lvmap_describe(line, sizeof line))
+	else if (hot >= 0 && cx == CX_CMD && btn_off(&b[hot], line,
+	    sizeof line))
 		;
-	else if (on_map(mouse_x, mouse_y, &my, &mx) && !pm.on)
+	else if (hot >= 0 && b[hot].tip) {
+		key_name(rogue_like_commands ? b[hot].rogue : b[hot].orig,
+		    k, sizeof k);
+		snprintf(line, sizeof line, "%s (%s): %s", b[hot].label, k,
+		    b[hot].tip);
+	} else if (cx == CX_PAGE && lvmap_describe(line, sizeof line))
+		;
+	else if (on_map(mouse_x, mouse_y, &my, &mx) && !pm.on && !card_on) {
 		describe(my, mx, line, sizeof line);
+		if (!way && cx == CX_CMD && passable(my, mx))
+			snprintf(line + strlen(line), sizeof line - strlen(line),
+			    " No known way there.");
+	} else if (card_on)
+		snprintf(line, sizeof line, "%sClick anywhere to close this "
+		    "guide.", card_on == 1 ? "Welcome. " : "");
 	else
 		hint(cx, line, sizeof line);
 	gx_text(4, BAR_INFO_Y, line, 0);
-	b = buttons(cx, &n);
-	hot = button_at(mouse_x, mouse_y, n);
 	for (i = 0; i < n; i++) {
 		const char *lab = b[i].label;
 		x = 2 + (i % BTN_PER_ROW) * BTN_W;
 		y = BTN_Y + (i / BTN_PER_ROW) * (BTN_H + 2);
 		gx_frame(x, y, BTN_W - 2, BTN_H);
 		gx_text(x + (BTN_W - 2 - 8 * (int)strlen(lab)) / 2, y + 4, lab, 0);
-		if (i == hot)
+		if (cx == CX_CMD && btn_off(&b[i], line, sizeof line))
+			gx_dim(x + 1, y + 1, BTN_W - 4, BTN_H - 2);
+		else if (i == hot)
 			gx_xor(x + 1, y + 1, BTN_W - 4, BTN_H - 2);
-	}
-
-	/* the map: the square under the mouse */
-	if (!pm.on && on_map(mouse_x, mouse_y, &my, &mx) &&
-	    (cx == CX_CMD || cx == CX_DIR)) {
-		gx_pick(mouse_x, mouse_y, &x, &y);
-		gx_hover(x, y);
 	}
 
 	/* the level map: the place under the mouse */
@@ -1032,6 +1436,8 @@ void gui_overlay(void)
 				gx_xor(pm.x + 3, pm.y + 3 + 20 * i, pm.w - 6, 18);
 		}
 	}
+	if (card_on)
+		draw_card();
 }
 
 /* ---------------------------------------------------------------- */
@@ -1066,6 +1472,12 @@ static int key(SDL_KeyboardEvent *e)
 	info[0] = 0;
 	pm.on = 0;
 	eat_text = 0;
+	swallow_text = 0;
+	if (card_on) {		/* any key closes the guide */
+		swallow_text = card_on;
+		card_on = 0;
+		return 0;
+	}
 	/* full screen: F11 (taken by macOS), Alt/Option+Enter, Cmd+Ctrl+F */
 	if (k == SDLK_F11 || (k == SDLK_RETURN && (mod & KMOD_ALT)) ||
 	    (k == SDLK_f && (mod & KMOD_GUI) && (mod & KMOD_CTRL))) {
@@ -1097,6 +1509,10 @@ static int key(SDL_KeyboardEvent *e)
 		return 0;
 	}
 	if (k == SDLK_F1) {
+		if (cx == CX_CMD) {
+			card_on = 2;
+			return 0;
+		}
 		push('?');
 		return 1;
 	}
@@ -1159,6 +1575,14 @@ static int text(const char *t)
 {
 	int n = 0;
 
+	if (swallow_text) {	/* the key closed the guide; from Help,
+				 * ? goes on to Umoria's list of keys */
+		int help = swallow_text == 2 && !strcmp(t, "?");
+		swallow_text = 0;
+		if (help)
+			push('?');
+		return help;
+	}
 	if (eat_text) {
 		eat_text = 0;
 		if (strchr("-=+0", t[0]) && !t[1])
@@ -1187,6 +1611,10 @@ static int click(SDL_MouseButtonEvent *e)
 
 	mouse_x = e->x; mouse_y = e->y;
 	info[0] = 0;
+	if (card_on) {
+		card_on = 0;
+		return 0;
+	}
 	if (pm.on) {
 		i = pm_item(e->x, e->y);
 		pm.on = 0;
@@ -1202,16 +1630,33 @@ static int click(SDL_MouseButtonEvent *e)
 	}
 	b = buttons(cx, &n);
 	if ((i = button_at(e->x, e->y, n)) >= 0) {
-		if (e->button == SDL_BUTTON_LEFT && b[i].orig[0] == 1) {
+		if (e->button != SDL_BUTTON_LEFT)
+			return 0;
+		if (cx == CX_CMD && btn_off(&b[i], info, sizeof info))
+			return 0;	/* and the info line says why */
+		if (!strcmp(b[i].orig, BK_REST)) {
 			rest_menu(2 + (i % BTN_PER_ROW) * BTN_W,
 			    BTN_Y + (i / BTN_PER_ROW) * (BTN_H + 2));
 			return 0;
 		}
-		if (e->button == SDL_BUTTON_LEFT) {
-			pushs(rogue_like_commands ? b[i].rogue : b[i].orig);
-			return 1;
+		if (!strcmp(b[i].orig, BK_HELP)) {
+			card_on = 2;
+			return 0;
 		}
-		return 0;
+		if (cx == CX_CMD && (b[i].orig[0] == '<' || b[i].orig[0] == '>') &&
+		    item_at(char_row, char_col) != (b[i].orig[0] == '<' ?
+		    TV_UP_STAIR : TV_DOWN_STAIR)) {
+			/* walk to the nearest known stairs, then take them */
+			if (!find_nearest(b[i].orig[0] == '<' ? TV_UP_STAIR :
+			    TV_DOWN_STAIR, &y, &x))
+				return 0;
+			travel_start(y, x);
+			tr_then = b[i].orig[0];
+			travel_next();
+			return kq_head != kq_tail;
+		}
+		pushs(rogue_like_commands ? b[i].rogue : b[i].orig);
+		return 1;
 	}
 	if (e->button == SDL_BUTTON_RIGHT && cx != CX_CMD && cx != CX_TEXT) {
 		push(cx == CX_MORE ? ' ' : ESC);	/* right-click backs out */
@@ -1226,6 +1671,11 @@ static int click(SDL_MouseButtonEvent *e)
 		return r > 0;
 	if (cx == CX_PAGE || cx == CX_OTHER) {
 		r = choice_at(e->x, e->y);
+		if (r >= 0 && cx == CX_PAGE && (i = item_page()) != 0 &&
+		    ch[r].r > 0 && islower(ch[r].letter)) {
+			item_menu(e->x, e->y, i, ch[r].letter);
+			return 0;
+		}
 		if (r >= 0) {
 			push(ch[r].letter);
 			kb_choice = -1;
@@ -1572,6 +2022,54 @@ static void trace(void)
 	fflush(stderr);
 }
 
+/* a "which item?" or "which spell?" question: show the list at once,
+ * as '*' would, so the choices can be clicked. Once for each question:
+ * the spell list's prompt doesn't change after '*'. For Wear, Take off
+ * and Drop the list is Umoria's inventory screen, which stays up after
+ * the item is chosen: close it then, as if the list had never opened. */
+static void auto_list(void)
+{
+	static char asked[SCOLS + 1];
+	static int close_after;
+	char m[SCOLS + 1];
+	int cx = context();
+
+	if (cx == CX_CMD)
+		close_after = 0;
+	if (close_after && cx == CX_PAGE && item_page()) {
+		close_after = 0;
+		push(ESC);
+		return;
+	}
+	snprintf(m, sizeof m, "%s", io_row(0));
+	if (cx != CX_OTHER || !offers_list(m)) {
+		asked[0] = 0;
+		return;
+	}
+	if (!strncmp(asked, m, SCOLS))
+		return;
+	snprintf(asked, sizeof asked, "%s", m);
+	if (strstr(m, "* to list"))
+		close_after = 1;
+	push('*');
+}
+
+/* the quick guide, at the first command prompt of the first game. The
+ * scripted tests skip it unless MACMORIA_WELCOME is set. */
+static void welcome(void)
+{
+	static int done;
+
+	if (done || context() != CX_CMD)
+		return;
+	done = 1;
+	if (gx_welcomed || (scripted() && !getenv("MACMORIA_WELCOME")))
+		return;
+	card_on = 1;
+	gx_welcome_seen();
+	gx_present();
+}
+
 int gui_getkey(void)
 {
 	SDL_Event e;
@@ -1583,6 +2081,10 @@ int gui_getkey(void)
 			return -1;
 		if ((c = pop()) >= 0)
 			return c;
+		auto_list();
+		if ((c = pop()) >= 0)
+			return c;
+		welcome();
 		if (pend_on && context() == CX_CMD) {	/* from the M map */
 			pend_on = 0;
 			travel_start(pend_y, pend_x);

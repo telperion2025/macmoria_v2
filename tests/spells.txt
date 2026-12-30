@@ -1,6 +1,6 @@
 # A Mage by mouse: learn a spell from the list, then cast it through
-# Cast, Show list, the book, Show list, the spell and a click for the
-# direction. Run from smoke.sh with a new character and MACMORIA_TRACE.
+# Cast, the book and the spell from the lists that open by themselves,
+# and a click for the direction. Run from smoke.sh with a new character and MACMORIA_TRACE.
 keys \r
 click 100 530
 keys m
@@ -14,9 +14,7 @@ keys G
 shot shot-20-learn.pgm
 click 392 76
 click 786 838
-click 46 838
 click 400 48
-click 46 838
 shot shot-21-spells.pgm
 click 392 76
 clickrel 3 0

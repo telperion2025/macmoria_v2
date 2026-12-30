@@ -54,6 +54,10 @@ static unsigned char mapt[GX_MAPH_MAX][GX_MAPW_MAX];
 static unsigned char hdt[GX_MAPH_MAX + 8][GX_MAPW_MAX + 2 * HD_ML];
 static unsigned char hdf[GX_MAPH_MAX + 8][GX_MAPW_MAX + 2 * HD_ML];
 static int hover_x = -1, hover_y = -1;
+#define TRAIL_MAX 256
+static short trail[2 * TRAIL_MAX];
+static int ntrail;
+int gx_welcomed;
 static int lm_w;		/* the level map's width; 0: not showing */
 static struct hd_view hdv;
 
@@ -103,6 +107,8 @@ static void load_settings(void)
 			zoom_out = atoi(v);
 		if (!strcmp(k, "look"))
 			classic = !strcmp(v, "classic");
+		if (!strcmp(k, "welcomed"))
+			gx_welcomed = atoi(v) != 0;
 	}
 	fclose(f);
 }
@@ -113,12 +119,20 @@ static void save_settings(void)
 
 	if (f == NULL)
 		return;
-	fprintf(f, "tint %s\ntile %d\nzoomout %d\nlook %s\n", tints[tint].name,
-	    gx_tilepx, zoom_out, classic ? "classic" : "hd");
+	fprintf(f, "tint %s\ntile %d\nzoomout %d\nlook %s\nwelcomed %d\n",
+	    tints[tint].name, gx_tilepx, zoom_out, classic ? "classic" : "hd",
+	    gx_welcomed);
 	fclose(f);
 	if (getenv("MACMORIA_TRACE"))
 		fprintf(stderr, "[settings] tint %s, tile %d, zoom out %d, look %s\n",
 		    tints[tint].name, gx_tilepx, zoom_out, classic ? "classic" : "hd");
+}
+
+/* the quick guide (gui.c) has been shown: not again at the next start */
+void gx_welcome_seen(void)
+{
+	gx_welcomed = 1;
+	save_settings();
 }
 
 /* switch between the HD-2D look and the classic C900 screen */
@@ -397,6 +411,25 @@ void gx_cellpos(int tx, int ty, int *px, int *py)
 	*py = ty * GX_TILE + GX_TILE / 2;
 }
 
+/* a dot on map square tx, ty: the way a click would walk (during
+ * gui_overlay) */
+void gx_trail(int tx, int ty)
+{
+	int x, y;
+
+	if (hd_map()) {
+		if (ntrail < TRAIL_MAX) {
+			trail[2 * ntrail] = tx;
+			trail[2 * ntrail + 1] = ty;
+			ntrail++;
+		}
+		return;
+	}
+	x = tx * GX_TILE + GX_TILE / 2;
+	y = ty * GX_TILE + GX_TILE / 2;
+	gx_xor(x - 4, y - 4, 8, 8);
+}
+
 /* mark the square under the mouse (during gui_overlay) */
 void gx_hover(int tx, int ty)
 {
@@ -482,6 +515,21 @@ void gx_xor(int x, int y, int w, int h)
 			for (i = x; i < x + w; i++)
 				if (i >= 0 && i < GX_W) {
 					fb[j][i] ^= 1;
+					MARK(i, j);
+				}
+}
+
+/* grey out a part of the canvas: every other pixel of it blank */
+void gx_dim(int x, int y, int w, int h)
+{
+	int i, j;
+
+	for (j = y; j < y + h; j++)
+		if (j >= 0 && j < GX_H)
+			for (i = x; i < x + w; i++)
+				if (i >= 0 && i < GX_W && ((i + j) & 1) &&
+				    fb[j][i] == 1) {
+					fb[j][i] = 0;
 					MARK(i, j);
 				}
 }
@@ -916,6 +964,7 @@ static void frame(void)
 		marking = 1;
 	}
 	hover_x = hover_y = -1;
+	ntrail = 0;
 	gui_overlay();
 	marking = 0;
 	if (hd) {
@@ -931,6 +980,8 @@ static void frame(void)
 		fr.rowlen = GX_MAPW_MAX + 2 * HD_ML;
 		fr.hover_x = hover_x;
 		fr.hover_y = hover_y;
+		fr.ntrail = ntrail;
+		fr.trail = trail;
 		fr.ms = getenv("MACMORIA_SCRIPT") ? 1500 : SDL_GetTicks();
 		hd_render(rgba, GX_W, &fr, &hdv);
 	}

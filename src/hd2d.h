@@ -43,6 +43,8 @@ struct hd_frame {
 	const unsigned char *tiles, *flags;
 	int rowlen;
 	int hover_x, hover_y;	/* the map square under the mouse, or -1 */
+	int ntrail;		/* the way a walk there would go: squares */
+	const short *trail;	/* x, y pairs, map squares */
 	unsigned ms;		/* the time: flicker, dust, embers */
 };
 

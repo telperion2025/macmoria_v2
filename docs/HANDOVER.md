@@ -209,6 +209,30 @@ Roughly in order of value:
      so the shop's command lines and the sheet's prompts are clickable.
    `tests/features.txt` covers leaving an item, the Rest menu, the wheel
    and the character sheet.
+   - *Friendlier controls* (20 Dec 2026, after the owner asked for the
+     interface to be "as user friendly as possible"):
+     - "Which item?" and "which spell?" questions open their list at
+       once (`auto_list()` pushes `*` once per question). For Wear,
+       Take off and Drop, Umoria's inventory screen stays up after the
+       choice, so it is closed with Escape afterwards, as if never
+       opened. The toolbar offers **Show list** only if the list is not
+       up, and **Equipment**/**Inventory** where `/` switches lists.
+     - In the `i` and `e` screens a click on an item opens a menu of
+       what fits it (`item_page()`, `item_menu()`): Escape, then the
+       command and the item's letter, in either key set.
+     - Toolbar buttons have tips (`struct button` `tip`), shown with
+       their key on the info line. Cast and Pray are greyed out
+       (`gx_dim()`) for classes without spells, and Up/Down when no
+       stairs are known (`btn_off()`). Up/Down walk to the nearest known
+       staircase (`find_nearest()`) and then take it (`tr_then`).
+     - Pointing at a square shows the way a walk would take as dots
+       (`walk_path()`, `gx_trail()`, `trail_dots()` in `hd2d.c`). Walks
+       now prefer the step that heads most straight for the target
+       (`next_step()`), so they go in lines, not zigzags.
+     - A quick guide card (`draw_card()`) at the first command prompt of
+       the first game, and from Help or F1; `welcomed 1` in `settings`
+       stops it reappearing. Scripted runs skip it unless
+       `MACMORIA_WELCOME` is set. `tests/ux.txt` covers all of this.
 3. **Still to check by a person:** play the CI builds on a real Mac and
    a Windows PC (high-DPI scaling, F11, keyboard layouts), and a
    shop visit by mouse (checked by hand in a headless run, not in CI,

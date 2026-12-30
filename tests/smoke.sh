@@ -47,7 +47,7 @@ test "$(grep -c "^\[walk\]" "$out/resize-trace.txt")" = 2 ||
   { echo "FAIL: a click with 64-pixel tiles did not walk:"; grep "^\[walk\]" "$out/resize-trace.txt"; exit 1; }
 grep -q "^\[settings\] tint green, tile 64" "$out/resize-trace.txt" ||
   { echo "FAIL: F9 did not change the phosphor:"; grep "^\[settings\]" "$out/resize-trace.txt"; exit 1; }
-test "$(tr -d '\r' <"$out/home/settings" | tr '\n' ' ')" = "tint green tile 48 zoomout 0 look hd " ||
+test "$(tr -d '\r' <"$out/home/settings" | tr '\n' ' ')" = "tint green tile 48 zoomout 0 look hd welcomed 0 " ||
   { echo "FAIL: settings not kept:"; cat "$out/home/settings"; exit 1; }
 rm -f "$out/home/settings"	# the later runs start from the defaults
 # the biggest map view, 66 x 22: a new character, clicks and toolbar
@@ -75,4 +75,19 @@ for want in "Learn which spell" "Cast which spell" \
   grep -Eq "$want" "$out/spells-trace.txt" ||
     { echo "FAIL: spells: no \"$want\":"; cat "$out/spells-trace.txt"; exit 1; }
 done
+# friendlier controls: the quick guide, clicking an item to use it, the
+# item list opening by itself, and Down > walking to the stairs
+mkdir -p "$out/ux"
+SDL_VIDEODRIVER=dummy MACMORIA_WELCOME=1 MACMORIA_TRACE=1 \
+  MACMORIA_SCRIPT="$here/ux.txt" MACMORIA_HOME="$out/ux" "$prog" -n \
+  2>"$out/ux-trace.txt"
+# (townspeople can stop the walk to the stairs: that still counts)
+for want in "menu 0: Eat" "You have 4 Rations of Food" \
+    "cx=4 page=1\] \(Items a-a, 0-9, ESC to exit\) Eat what" \
+    "^\[walk\] stop at .*(arrived|Stopped)"; do
+  grep -Eq "$want" "$out/ux-trace.txt" ||
+    { echo "FAIL: ux: no \"$want\":"; cat "$out/ux-trace.txt"; exit 1; }
+done
+grep -q "^welcomed 1" "$out/ux/settings" ||
+  { echo "FAIL: ux: the quick guide was not marked as seen"; exit 1; }
 echo "smoke test passed: $(ls "$out"/*.pgm | wc -l) screenshots, save file written"

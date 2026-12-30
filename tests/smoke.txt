@@ -19,6 +19,5 @@ clickrel -1 0 right
 shot shot-3-menu.pgm
 key Escape
 click 510 838
-click 46 838
 shot shot-4-eat.pgm
 keys \e

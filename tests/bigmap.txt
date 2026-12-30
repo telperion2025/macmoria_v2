@@ -15,7 +15,6 @@ clickrel -1 0 right
 shot shot-7-bigmenu.pgm
 key Escape
 click 510 934
-click 46 934
 shot shot-8-bigeat.pgm
 keys \e
 clickobj down
