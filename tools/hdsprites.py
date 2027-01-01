@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Andrew Christison. GPL version 3 or later, see COPYING.
 """Build src/hd_sprites.c from tiles/art/hd_sprites.txt: the colour
 sprites of the HD-2D look. usage: hdsprites.py [--preview OUT.png]
 

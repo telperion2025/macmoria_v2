@@ -20,7 +20,7 @@
  * smaller tiles. A window smaller than the classic canvas is scaled
  * down smoothly, since dropping rows of pixels garbles the text.
  *
- * Copyright (C) 2026; GPL-3.0-or-later, like the Umoria sources.
+ * Copyright (C) 2026 Andrew Christison; GPL-3.0-or-later, like the Umoria sources.
  */
 #include <stdio.h>
 #include <string.h>

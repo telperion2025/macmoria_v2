@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Andrew Christison. GPL version 3 or later, see COPYING.
 """Build the Umoria C900 tile set from the text art in art/*.txt.
 
 usage: mktiles.py OUTDIR [--preview]

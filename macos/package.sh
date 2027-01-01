@@ -1,4 +1,5 @@
 #!/bin/sh
+# Copyright (c) 2026 Andrew Christison. GPL version 3 or later, see COPYING.
 # usage: macos/package.sh BUILD-DIR [OUT-DIR]
 #
 # Signs BUILD-DIR/MacMoria.app and packs it into OUT-DIR (default: the
