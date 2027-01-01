@@ -22,7 +22,7 @@
  * tools/hdsprites.py and given normals here. Nothing is taken from any
  * other game.
  *
- * Copyright (C) 2026; GPL-3.0-or-later, like the Umoria sources.
+ * Copyright (C) 2026 Andrew Christison; GPL-3.0-or-later, like the Umoria sources.
  */
 #include <math.h>
 #include <stdlib.h>

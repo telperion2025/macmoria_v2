@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Andrew Christison. GPL version 3 or later, see COPYING.
 """Draw the MacMoria app icon from the game's own tile art.
 
 usage: mkicon.py OUT.icns [PREVIEW.png]

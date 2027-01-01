@@ -9,7 +9,7 @@
  * The desktop build adds a toolbar strip under the C900 screen
  * (see gui.c) and shows the whole canvas in an SDL2 window.
  *
- * Copyright (C) 2026; GPL-3.0-or-later, like the Umoria sources.
+ * Copyright (C) 2026 Andrew Christison; GPL-3.0-or-later, like the Umoria sources.
  */
 #ifndef C9GFX_H
 #define C9GFX_H

@@ -9,7 +9,7 @@
  * The renderer knows nothing of SDL or of Umoria: gfx_sdl.c hands it
  * the map's tiles and what io_desk.c says about each square.
  *
- * Copyright (C) 2026; GPL-3.0-or-later, like the Umoria sources.
+ * Copyright (C) 2026 Andrew Christison; GPL-3.0-or-later, like the Umoria sources.
  */
 #ifndef HD2D_H
 #define HD2D_H

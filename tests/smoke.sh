@@ -1,4 +1,5 @@
 #!/bin/sh
+# Copyright (c) 2026 Andrew Christison. GPL version 3 or later, see COPYING.
 # usage: tests/smoke.sh PATH-TO-PROGRAM
 # Plays tests/smoke.txt headless, checks that the game saved, then
 # starts it again and checks that the save loads.

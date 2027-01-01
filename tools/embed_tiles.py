@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Andrew Christison. GPL version 3 or later, see COPYING.
 """Run tiles/mktiles.py and turn its output into src/tiles.h and
 src/tiledata.c, so the desktop build needs no data files for the art.
 usage: python3 tools/embed_tiles.py   (from the repository root)"""

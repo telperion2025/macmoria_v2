@@ -35,7 +35,7 @@
  *   guide      a card on playing with the mouse, at the start of the
  *              first game and from Help or F1
  *
- * Copyright (C) 2026; GPL-3.0-or-later, like the Umoria sources.
+ * Copyright (C) 2026 Andrew Christison; GPL-3.0-or-later, like the Umoria sources.
  */
 #include <stdio.h>
 #include <string.h>
